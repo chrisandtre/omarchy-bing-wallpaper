@@ -32,7 +32,7 @@ SCRIPT="$ROOT/bin/bing-wallpaper"
 }
 export XDG_RUNTIME_DIR="$T/run"
 mkdir -p "$XDG_RUNTIME_DIR" "$BACKGROUNDS_DIR" "$STATE_DIR" "$STATE_HOME/omarchy/current"
-for fn in setting_entry load_settings valid_setting_value read_state state_get write_state; do
+for fn in setting_entry setting_input load_settings valid_setting_value read_state state_get write_state; do
   body=$(sed -n "/^$fn() {/,/^}/p" "$SCRIPT")
   [[ -n $body ]] || { echo "Bail out! $fn not found in $SCRIPT"; exit 1; }
   eval "$body"
