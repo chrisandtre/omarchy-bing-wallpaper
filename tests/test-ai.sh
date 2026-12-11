@@ -119,11 +119,14 @@ echo '{"error":{"code":400,"message":"Unknown field thinkingConfig","status":"IN
 cp "$MOCK_DIR/gemini.body.1" "$MOCK_DIR/gemini.body.4"
 t_ok "a 400 is retried once with a minimal request" ai_relight gemini m "$img" "$T/p1.txt" "$T/key3.jpg" 1920
 t_ok "... without thinkingConfig" "$JQ" -e '(.generationConfig | has("thinkingConfig") | not)' "$MOCK_DIR/gemini.req.4.json"
-echo 403 >"$MOCK_DIR/gemini.status.5"
-echo '{"error":{"code":403,"message":"API key not valid","status":"PERMISSION_DENIED"}}' >"$MOCK_DIR/gemini.body.5"
+# What Google really sends for a bad key: 400, not 401 or 403.
+echo 400 >"$MOCK_DIR/gemini.status.5"
+echo '{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}' >"$MOCK_DIR/gemini.body.5"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key4.jpg" 1920; rc=$?
 t_eq "a rejected key is a failure" 1 "$rc"
 t_eq "... of kind auth" auth "$AI_FAIL_KIND"
+t_eq "... not retried with a minimal request" 5 "$(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and an answer (it counts against the budget)" 1 "$AI_ANSWERED"
 echo 429 >"$MOCK_DIR/gemini.status.6"
 echo '{"error":{"code":429,"message":"Quota exceeded for metric: generate_content_requests_per_day","status":"RESOURCE_EXHAUSTED"}}' >"$MOCK_DIR/gemini.body.6"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key5.jpg" 1920; rc=$?
@@ -133,10 +136,15 @@ t_eq "... and is not retried" 6 "$(cat "$MOCK_DIR/gemini.count")"
 head -c 60000000 /dev/zero | tr '\0' a >"$MOCK_DIR/gemini.body.7"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key6.jpg" 1920; rc=$?
 t_eq "a response over the size cap is a failure" 1 "$rc"
+t_eq "... that counts as an answer" 1 "$AI_ANSWERED"
 rm -f "$MOCK_DIR/gemini.body.7"
 printf '{"candidates":[{"content":{"parts":[{"inlineData":{"data":"%s"}}]}}]}' "$(printf 'not an image' | base64 -w0)" >"$MOCK_DIR/gemini.body.8"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
 t_eq "a reply that is not an image is a failure" 1 "$rc"
+for n in 9 10 11; do echo 503 >"$MOCK_DIR/gemini.status.$n"; echo '{"error":{"code":503,"message":"overloaded"}}' >"$MOCK_DIR/gemini.body.$n"; done
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "a server that stays down is a passing failure (kind error, retried twice)" "1 error 11" "$rc $AI_FAIL_KIND $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and no answer: it costs nothing" 0 "$AI_ANSWERED"
 
 # ----------------------------------------------------------------- OpenAI
 
@@ -163,6 +171,16 @@ t_ok "the critic caches the bible and thinks little" \
   "$JQ" -e '.messages[0].content[1].cache_control.type == "ephemeral" and .output_config.effort == "low"' "$MOCK_DIR/claude.req.7.json"
 t_ok "still no key on any command line" bash -c "$NO_KEYS_IN_ARGV"
 t_eq "every private scratch directory is removed" "" "$(ls -A "$XDG_RUNTIME_DIR")"
+# What a killed pass leaves behind: found by the process id in the name.
+mkdir -p "$XDG_RUNTIME_DIR/bing-ai.4194999.aaaaaa" "$XDG_RUNTIME_DIR/bing-ai.$$.bbbbbb" \
+  "$XDG_RUNTIME_DIR/bing-ai.$PPID.cccccc" "$XDG_RUNTIME_DIR/bing-ai.dddddd"
+ai_sweep_tmp
+t_eq "ai_sweep_tmp removes what gone processes left, keeps live ones'" \
+  "$(printf '%s\n' "bing-ai.$$.bbbbbb" "bing-ai.$PPID.cccccc" | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "$(cd "$XDG_RUNTIME_DIR" && ls -d bing-ai.* | sort | tr '\n' ' ' | sed 's/ $//')"
+ai_sweep_tmp own
+t_eq "... and with own, this process's too" "bing-ai.$PPID.cccccc" "$(cd "$XDG_RUNTIME_DIR" && ls -d bing-ai.*)"
+rm -rf -- "${XDG_RUNTIME_DIR:?}/bing-ai.$PPID.cccccc"
 
 # ------------------------------------------------------------ and further
 
@@ -180,7 +198,7 @@ t_ok "ai_remove_key" ai_remove_key gemini
 t_not "... and the key is gone" ai_has_key gemini
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key10.jpg" 1920; rc=$?
 t_eq "no key, no request: kind auth" "1 auth" "$rc $AI_FAIL_KIND"
-t_eq "... and nothing was sent" 8 "$(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and nothing was sent" 11 "$(cat "$MOCK_DIR/gemini.count")"
 
 # ------------------------------------------------------- the pass's deadline
 

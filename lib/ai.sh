@@ -34,6 +34,11 @@ AI_KEY_MAX_BYTES=1024
 # Set by ai_http: HTTP status and, for failures, a short reason.
 AI_HTTP=0
 AI_ERROR=""
+# Set by ai_http, cleared by its callers: 1 once a provider has given a real
+# answer (a reply, a refusal, a reply too big to keep), as opposed to no
+# connection, a timeout or a server error. Only an answer counts against the
+# day's image budget; the rest is a passing failure, tried again later.
+AI_ANSWERED=0
 # Set by ai_relight on failure: blocked (safety), auth, quota, error.
 AI_FAIL_KIND=""
 
@@ -78,6 +83,7 @@ ai_remove_key() {
   local path
   path=$(ai_key_path "$1") || { log "unknown provider '$1' (one of: $AI_PROVIDERS)"; return 1; }
   rm -f "$path" && log "removed the $1 key"
+  ai_sweep_tmp
 }
 
 # Which image provider to use: the setting if it has a key, else whichever has
@@ -132,6 +138,7 @@ ai_http() {
       -H @"$hdrfile" -D "$dump" "$@" "$url" 2>/dev/null | "$HEAD" -c "$(( max + 1 ))" >"$out"
     code=$("$AWK" '/^HTTP\// { c = $2 } END { print c + 0 }' "$dump" 2>/dev/null)
     AI_HTTP=${code:-0}
+    case "$AI_HTTP" in 0|408|429|5??) ;; *) AI_ANSWERED=1 ;; esac
     size=$("$STAT" -c %s "$out" 2>/dev/null || echo 0)
     if (( size > max )); then
       : >"$out"; AI_ERROR="response larger than $max bytes"; AI_HTTP=0
@@ -166,8 +173,33 @@ ai_time_left() {
   echo $(( AI_DEADLINE - now ))
 }
 
-# A private scratch directory for one call, removed by the caller.
-ai_tmpdir() { (umask 077; mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/bing-ai.XXXXXX"); }
+# A private scratch directory for one call, in AI_TMP; the caller removes it.
+# Its name carries this script's process id ($$, the same in a subshell), so
+# what a killed pass leaves behind -- it may hold a copy of a key header --
+# can be found: bw_terminate removes its own, the next AI pass and
+# ai_remove_key remove those of processes that are gone.
+AI_TMP=""
+ai_tmpdir() {
+  AI_TMP=$(umask 077; mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/bing-ai.$$.XXXXXX") && [[ -d $AI_TMP ]]
+}
+
+# Remove scratch directories whose process is gone; with "own", this one's too.
+# shellcheck disable=SC2120  # bw_terminate passes "own"
+ai_sweep_tmp() {
+  local d pid
+  for d in "${XDG_RUNTIME_DIR:-/tmp}"/bing-ai.*; do
+    [[ -d $d && ! -L $d && -O $d ]] || continue
+    pid=${d##*/bing-ai.}; pid=${pid%%.*}
+    if [[ $pid =~ ^[0-9]+$ ]]; then
+      if [[ $pid == "$$" ]]; then
+        [[ ${1:-} == own ]] || continue
+      elif kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
+    fi
+    rm -rf -- "${d:?}"
+  done
+}
 
 # A JPEG no larger than WIDTH, base64 on one line, in a file.
 ai_encode() {
@@ -265,8 +297,10 @@ ai_claude_call() {
 ai_bible() {
   local image="$1" out="$2" model="$3" title="$4" headline="$5" desc="$6" copyright="$7" place="$8" shot="$9"
   local t rc=1
+  AI_ANSWERED=0 AI_ERROR=""
   ai_has_key anthropic || return 2
-  t=$(ai_tmpdir) || return 1
+  ai_tmpdir || return 1
+  t=$AI_TMP
   if ai_encode "$image" 1456 "$t/in.jpg" "$t/in.b64"; then
     "$JQ" -n --rawfile img "$t/in.b64" --arg model "$model" --arg system "$AI_BIBLE_SYSTEM" \
       --argjson schema "$AI_BIBLE_SCHEMA" \
@@ -320,7 +354,8 @@ ai_clean_bible() {
 ai_critic() {
   local orig="$1" cand="$2" model="$3" bible="$4" anchor="$5" class="$6" t verdict rc=2
   ai_has_key anthropic || return 2
-  t=$(ai_tmpdir) || return 2
+  ai_tmpdir || return 2
+  t=$AI_TMP
   if ai_encode "$orig" 1456 "$t/a.jpg" "$t/a.b64" && ai_encode "$cand" 1456 "$t/b.jpg" "$t/b.b64"; then
     "$JQ" -n --rawfile a "$t/a.b64" --rawfile b "$t/b.b64" --arg model "$model" --arg system "$AI_CRITIC_SYSTEM" \
       --argjson schema "$AI_CRITIC_SCHEMA" --slurpfile bible "$bible" \
@@ -422,7 +457,13 @@ ai_gemini() {
     }' >"$t/body.json" || return 1
   ai_header_file gemini "$t/hdr" || return 1
   printf 'content-type: application/json\n' >>"$t/hdr"
-  ai_http "$AI_GEMINI_BASE/$model:generateContent" "$t/hdr" "$t/resp.json" "$AI_IMAGE_MAX_BYTES" 300 --data-binary @"$t/body.json" || return 1
+  if ! ai_http "$AI_GEMINI_BASE/$model:generateContent" "$t/hdr" "$t/resp.json" "$AI_IMAGE_MAX_BYTES" 300 --data-binary @"$t/body.json"; then
+    # Google answers a bad key with 400 INVALID_ARGUMENT, reason API_KEY_INVALID.
+    "$JQ" -e '((.error.status // "") | IN("UNAUTHENTICATED", "PERMISSION_DENIED")) or
+        ([.error.details[]? | objects | .reason // empty] | any(IN("API_KEY_INVALID", "API_KEY_EXPIRED")))' \
+      "$t/resp.json" >/dev/null 2>&1 && AI_FAIL_KIND=auth
+    return 1
+  fi
   if "$JQ" -e '(.promptFeedback.blockReason // "") != "" or
       ((.candidates[0].finishReason // "") | test("SAFETY|PROHIBITED|BLOCKLIST|RECITATION|SPII"))' "$t/resp.json" >/dev/null 2>&1; then
     AI_FAIL_KIND=blocked; AI_ERROR="the image model declined this picture"; return 1
@@ -450,9 +491,12 @@ ai_openai() {
 ai_relight() {
   local provider="$1" model="$2" image="$3" prompt="$4" out="$5" width="${6:-3840}" t rc=1 size=2K
   AI_FAIL_KIND=""; AI_ERROR=""
+  # shellcheck disable=SC2034  # read by lib/scene.sh
+  AI_ANSWERED=0
   ai_has_key "$provider" || { AI_FAIL_KIND=auth; return 1; }
   (( width > 2752 )) && size=4K
-  t=$(ai_tmpdir) || return 1
+  ai_tmpdir || return 1
+  t=$AI_TMP
   if ai_encode "$image" 2048 "$t/in.jpg" "$t/in.b64"; then
     case "$provider" in
       gemini)

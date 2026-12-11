@@ -26,6 +26,9 @@ SCENE_FILE="$STATE_DIR/scene.json"
 SCENE_LOCK="${XDG_RUNTIME_DIR:-/tmp}/bing-wallpaper-scene.lock"
 SCENE_AHEAD_LOCK="${XDG_RUNTIME_DIR:-/tmp}/bing-wallpaper-ahead.lock"
 SCENE_USAGE="$SCENE_DIR/ai-usage.json"
+# The tail of a frame's name in the backgrounds folder (see scene_set_background),
+# as a glob: use it unquoted.
+SCENE_LIVE_GLOB='-live-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9].jpg'
 SCENE_KEEP_FRAMES=30             # a day and a bit of hourly frames
 SCENE_AHEAD_SECONDS=400          # stop starting AI work after this long
 SCENE_AHEAD_CUTOFF=540           # and cut every AI request off here (the shell kills at 600)
@@ -164,7 +167,7 @@ scene_compute() {
   SC_ANCHOR_ELEV=$(scene_anchor_elevation "$SC_ANCHOR" "$SUN_MAX")
 
   SC_WX=0 SC_CLASS=clear SC_INTEN=0 SC_COVER=0.15 SC_LABEL="" SC_TEMP="" SC_WIND=0 SC_WINDDIR=0 SC_CODE=""
-  if w=$(scene_weather_at "$at"); then
+  if w=$(scene_weather_at "$at" "$(scene_round2 "$LOC_LAT"),$(scene_round2 "$LOC_LON")"); then
     read -r code cover precip snow temp vis wind dir _ _ <<<"$w"
     read -r SC_CLASS SC_INTEN SC_COVER SC_LABEL <<<"$(scene_wmo "$code" "$cover" "$precip" "$snow" "$vis")"
     SC_WX=1 SC_CODE=$code SC_TEMP=$temp SC_WIND=$wind SC_WINDDIR=$dir
@@ -259,17 +262,22 @@ scene_background_is_ours() {
   local cur dir
   cur=$(scene_current_background) || return 0   # nothing set yet: ours to set
   dir=$(readlink -f -- "$SCENE_DIR" 2>/dev/null) && [[ -n $dir && $cur == "$dir"/* ]] && return 0
-  dir=$(readlink -f -- "$BACKGROUNDS_DIR" 2>/dev/null) && [[ -n $dir && $cur == "$dir"/*-live-??.jpg ]] && return 0
+  dir=$(readlink -f -- "$BACKGROUNDS_DIR" 2>/dev/null) && [[ -n $dir && $cur == "$dir"/*$SCENE_LIVE_GLOB ]] && return 0
   [[ -n $PIC_IMAGE && $cur == "$(readlink -f -- "$PIC_IMAGE" 2>/dev/null)" ]]
 }
 
-# Put a frame on the desktop under a per-hour name in the theme's folder
-# (Omarchy's renderer and lock screen key images by path), removing the
-# previous hour's copy. Prints the path set.
+# Put a frame on the desktop under its own name in the theme's folder,
+# "<picture>-live-HH-NNNNN.jpg": the UTC hour, then five digits of the frame's
+# signature, so a frame redrawn within the hour (the weather turned) gets a
+# new path. Omarchy's renderer and lock screen key images by path and would
+# not notice new pixels under an old one. The previous copy is removed.
+# Prints the path set.
 scene_set_background() {
-  local frame="$1" hk="$2" live old
+  local frame="$1" hk="$2" live old rev
+  rev=$(cksum <<<"${SCENE_SIG:-$frame}" 2>/dev/null)
+  printf -v rev '%05d' "$(( ${rev%% *} % 100000 ))"
   live="$BACKGROUNDS_DIR/${PIC_IMAGE##*/}"
-  live="${live%.jpg}-live-${hk:8:2}.jpg"
+  live="${live%.jpg}-live-${hk:8:2}-$rev.jpg"
   if [[ ! $frame -ef $live ]] && ! cmp -s "$frame" "$live" 2>/dev/null; then
     ln -f "$frame" "$live.part" 2>/dev/null || cp -f "$frame" "$live.part" || return 1
     "$MV" -f "$live.part" "$live" || return 1
@@ -277,7 +285,7 @@ scene_set_background() {
   if [[ $(scene_current_background) != "$(readlink -f -- "$live")" ]]; then
     omarchy-theme-bg-set "$live" >/dev/null 2>&1 || return 1
   fi
-  for old in "$BACKGROUNDS_DIR"/*-live-??.jpg; do
+  for old in "$BACKGROUNDS_DIR"/*$SCENE_LIVE_GLOB; do
     [[ -f $old && $old != "$live" ]] && rm -f -- "$old"
   done
   printf '%s' "$live"
@@ -287,10 +295,10 @@ scene_set_background() {
 scene_restore_background() {
   local old cur
   cur=$(scene_current_background)
-  if [[ $cur == *-live-??.jpg && $cur == "$(readlink -f -- "$BACKGROUNDS_DIR")"/* && -s $PIC_IMAGE ]]; then
+  if [[ $cur == *$SCENE_LIVE_GLOB && $cur == "$(readlink -f -- "$BACKGROUNDS_DIR")"/* && -s $PIC_IMAGE ]]; then
     omarchy-theme-bg-set "$PIC_IMAGE" >/dev/null 2>&1 || true
   fi
-  for old in "$BACKGROUNDS_DIR"/*-live-??.jpg; do
+  for old in "$BACKGROUNDS_DIR"/*$SCENE_LIVE_GLOB; do
     [[ -f $old ]] && rm -f -- "$old"
   done
   write_state sceneImage=""
@@ -327,7 +335,8 @@ scene_ai_images_left() {
 }
 
 # The image provider in use, or nothing when AI is off, unkeyed, paused for
-# the day (quota, bad key) or out of today's budget.
+# the day (quota, bad key), waiting out a passing failure or out of today's
+# budget.
 scene_ai_provider() {
   local provider paused
   [[ ${SETTINGS[sceneEngine]} == auto ]] || return 0
@@ -335,9 +344,21 @@ scene_ai_provider() {
   [[ -n $provider ]] || return 0
   paused=$(scene_ai_usage | "$JQ" -r --arg p "$provider" '.["paused-" + $p] // empty')
   [[ -n $paused ]] && return 0
+  scene_ai_waiting "$provider" && return 0
   (( $(scene_ai_images_left) > 0 )) || return 0
   printf '%s' "$provider"
 }
+
+# A passing failure (offline, a timeout, a server error) costs nothing and is
+# not the picture's fault: the provider is left alone for an hour, then tried
+# again. True while that hour is not up.
+SCENE_AI_RETRY_SECONDS=3600
+scene_ai_waiting() {
+  local at
+  at=$(scene_ai_usage | "$JQ" -r --arg p "$1" '.["retry-" + $p] // empty')
+  [[ $at =~ ^[0-9]{1,12}$ ]] && (( $(now_epoch) < at ))
+}
+scene_ai_wait() { scene_ai_note "retry-$1" "$(( $(now_epoch) + SCENE_AI_RETRY_SECONDS ))"; }
 
 scene_ai_model() {
   case "$1" in
@@ -400,20 +421,27 @@ scene_make_keyframe() {
     # An image and a critique take a minute or two; do not start one late.
     (( $(ai_time_left) >= 120 )) || break
     ai_prompt "$PIC_DIR/bible.json" "$anchor" "$class" "$season" "$PIC_TITLE" "${PIC_PLACE:-$PIC_COPYRIGHT}" "$hint" "$prompt" || break
+    # sceneEngine=local, set while this pass ran, stops it before the next upload.
+    load_settings
+    [[ ${SETTINGS[sceneEngine]} == auto ]] || break
     log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
-    scene_ai_count images
     if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
+      # Only an answer counts against the day's budget (see AI_ANSWERED).
+      (( AI_ANSWERED )) && scene_ai_count images
       case "$AI_FAIL_KIND" in
         blocked) : >"$PIC_DIR/key-$anchor-$class.failed"; scene_ai_note lastError "$AI_ERROR" ;;
         auth) scene_ai_note "paused-$provider" "the $provider key was rejected"; scene_ai_note lastError "the $provider key was rejected" ;;
         quota) scene_ai_note "paused-$provider" "$provider quota reached for today"; scene_ai_note lastError "$AI_ERROR" ;;
-        *) scene_ai_note lastError "${AI_ERROR:-the image request failed}" ;;
+        *) scene_ai_wait "$provider"; scene_ai_note lastError "${AI_ERROR:-the image request failed}" ;;
       esac
       log "bing-wallpaper: $provider: ${AI_ERROR:-failed}"
       break
     fi
+    scene_ai_count images
     # The critic is a filter, not a gate: if it cannot judge, the frame stands.
-    if [[ ${SETTINGS[aiCritic]} == true ]] && ai_has_key anthropic && [[ -s $PIC_DIR/bible.json ]]; then
+    load_settings
+    if [[ ${SETTINGS[aiCritic]} == true && ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
+       [[ -s $PIC_DIR/bible.json ]]; then
       scene_ai_count claude
       verdict=$(ai_critic "$PIC_IMAGE" "$key.new.jpg" "${SETTINGS[aiClaudeModel]}" "$PIC_DIR/bible.json" "$anchor" "$class")
       if (( $? == 1 )); then
@@ -610,8 +638,10 @@ scene_sync() {
     fi
   fi
 
+  # The AI pass is asked for only when it has something to do: a bible to
+  # write or a keyframe still to paint today.
   provider=$(scene_ai_provider)
-  if [[ -n $provider ]] || scene_wants_bible; then
+  if scene_wants_bible || { [[ -n $provider ]] && [[ -n $(scene_plan "$at" | "$HEAD" -1) ]]; }; then
     want_ahead=true
   fi
   scene_write_json "$frame" "$live" "$at" "$(scene_ai_state "$provider")" "$want_ahead"
@@ -624,7 +654,7 @@ scene_sync() {
 # keeps everything on this computer; aiProvider=off still allows Claude.
 scene_wants_bible() {
   [[ ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
-    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]]
+    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]] && ! scene_ai_waiting anthropic
 }
 
 # The AI pass: the scene bible, then keyframes for this hour and the rest of
@@ -637,22 +667,34 @@ scene_ahead() {
   exec 6>"$SCENE_AHEAD_LOCK"
   flock -n 6 || { log "bing-wallpaper: the AI pass is already running"; return 0; }
   start=$(now_epoch)
-  AI_DEADLINE=$(( start + SCENE_AHEAD_CUTOFF ))
+  # The deadline runs on the wall clock, as ai_time_left reads it.
+  printf -v AI_DEADLINE '%(%s)T' -1
+  AI_DEADLINE=$(( AI_DEADLINE + SCENE_AHEAD_CUTOFF ))
+  # Holding the pass's lock: no other AI call is running, so whatever scratch
+  # a killed pass left behind can go.
+  ai_sweep_tmp
   scene_resolve_location || return 0
   relight_analyze "$PIC_IMAGE" "$PIC_DIR" || return 0
 
   # Only the picture's own place goes to Claude, never where the user is.
-  if scene_wants_bible; then
+  load_settings
+  if scene_enabled && scene_wants_bible; then
     log "bing-wallpaper: asking Claude for the scene bible"
     scene_ai_count claude
     if ! ai_bible "$PIC_IMAGE" "$PIC_DIR/bible.json" "${SETTINGS[aiClaudeModel]}" "$PIC_TITLE" "$PIC_HEADLINE" \
          "$PIC_DESC" "$PIC_COPYRIGHT" "$PIC_PLACE" "$(scene_shot)"; then
-      : >"$PIC_DIR/bible.failed"
+      # A real answer that was no use is final for this picture; no answer
+      # at all (offline, a server error) is tried again in an hour.
+      if (( AI_ANSWERED )); then : >"$PIC_DIR/bible.failed"; else scene_ai_wait anthropic; fi
       scene_ai_note lastError "Claude: ${AI_ERROR:-no answer}"
     fi
   fi
 
   while (( $(now_epoch) - start < SCENE_AHEAD_SECONDS )); do
+    # Settings may change while the pass runs (the scene or the AI turned
+    # off, another provider, a lower limit): read them before each step.
+    load_settings
+    scene_enabled || break
     provider=$(scene_ai_provider)
     [[ -n $provider ]] || break
     line=$(scene_plan "$(now_epoch)" | "$HEAD" -1)
@@ -665,9 +707,11 @@ scene_ahead() {
       break
     fi
     # Show the new keyframe straight away if it is this hour's.
+    load_settings
     scene_sync
   done
   (( made > 0 )) && log "bing-wallpaper: painted $made keyframe(s)"
+  load_settings
   scene_sync
 }
 

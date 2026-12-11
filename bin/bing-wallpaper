@@ -118,6 +118,8 @@ bw_terminate() {
   for pid in "${BING_CHILD_PIDS[@]}"; do
     [[ -n $pid ]] && kill -TERM "$pid" 2>/dev/null
   done
+  # An AI request's scratch directory holds a copy of the key's header.
+  declare -F ai_sweep_tmp >/dev/null && ai_sweep_tmp own
   exit 143
 }
 trap bw_terminate TERM INT HUP
@@ -1549,7 +1551,7 @@ cmd_fetch() {
     # Yesterday's frame must not pass for today's if this sync fails.
     write_state sceneImage=""
     scene_sync --own
-    [[ $(state_get sceneImage) == "${image%.jpg}"-live-??.jpg ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
+    [[ $(state_get sceneImage) == "${image%.jpg}"$SCENE_LIVE_GLOB ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
   else
     scene_sync
   fi
@@ -1711,9 +1713,11 @@ cmd_ai_key() {
     else
       ai_set_key "$provider" || exit 1
     fi
-    # A new key deserves a fresh try today.
-    [[ -s $SCENE_USAGE ]] && "$JQ" -c --arg k "paused-$provider" 'del(.[$k])' "$SCENE_USAGE" >"$SCENE_USAGE.tmp" &&
+    # A new key deserves a fresh try today, and a new Claude key another go
+    # at a scene bible the last one could not get.
+    [[ -s $SCENE_USAGE ]] && "$JQ" -c --arg p "$provider" 'del(.["paused-" + $p], .["retry-" + $p])' "$SCENE_USAGE" >"$SCENE_USAGE.tmp" &&
       "$MV" -f "$SCENE_USAGE.tmp" "$SCENE_USAGE"
+    [[ $provider == anthropic ]] && rm -f -- "$SCENE_DIR"/*/bible.failed
   fi
   scene_sync >/dev/null 2>&1 || true
 }

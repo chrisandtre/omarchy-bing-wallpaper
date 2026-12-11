@@ -33,7 +33,7 @@ DesignBase {
   property var bing: ({})
   // On screen is either the picture itself or, with the living scene on, this
   // hour's frame of it: state.json's sceneImage, named after the picture in
-  // the same folder ("<picture>-live-HH.jpg"). A sceneImage left over from an
+  // the same folder ("<picture>-live-HH-NNNNN.jpg"). A sceneImage left over from an
   // earlier picture does not count.
   readonly property bool captionMatches: {
     var image = String(bing.image || "")
@@ -41,7 +41,7 @@ DesignBase {
     if (image === "" || shown === "") return false
     if (shown === image) return true
     var live = String(bing.sceneImage || "")
-    var m = live.match(/^(.*)-live-[0-9]{2}\.jpg$/)
+    var m = live.match(/^(.*)-live-[0-9]{2}-[0-9]{5}\.jpg$/)
     return !!m && m[1] + ".jpg" === image && live === shown
   }
   readonly property string title: captionMatches && bing.title ? String(bing.title) : ""

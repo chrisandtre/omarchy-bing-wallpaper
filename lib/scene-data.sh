@@ -123,13 +123,22 @@ scene_region_name() {
   printf '%s' "$r"
 }
 
-# Geocode a place name with Open-Meteo, once: answers are cached by query.
-# "Englewood, CO" searches for Englewood and prefers a result whose region or
-# country matches the rest. Prints "lat lon name".
+# Geocode a place name with Open-Meteo, once: answers are cached by query,
+# and so is a name it does not know (for a day, so a typo is not asked about
+# every tick). A failed request is not cached. "Englewood, CO" searches for
+# Englewood and prefers a result whose region or country matches the rest.
+# Prints "lat lon name".
+GEOCODE_MISS_SECONDS=86400
 scene_geocode() {
-  local query="$1" cache="$SCENE_CACHE/geocode.json" hit name rest tmp url
+  local query="$1" cache="$SCENE_CACHE/geocode.json" hit name rest tmp url now
+  printf -v now '%(%s)T' -1
   mkdir -p "$SCENE_CACHE"
-  hit=$("$JQ" -r --arg q "$query" '.[$q] // empty | "\(.lat) \(.lon) \(.name)"' "$cache" 2>/dev/null)
+  hit=$("$JQ" -r --arg q "$query" --argjson now "$now" --argjson keep "$GEOCODE_MISS_SECONDS" '
+    .[$q] // empty
+    | if (.lat | type) == "number" and (.lon | type) == "number" then "\(.lat) \(.lon) \(.name)"
+      elif (.miss | type) == "number" and $now - .miss < $keep then "-"
+      else empty end' "$cache" 2>/dev/null)
+  [[ $hit == - ]] && return 1
   if [[ -n $hit ]]; then printf '%s\n' "$hit"; return 0; fi
 
   name=${query%%,*}
@@ -161,15 +170,62 @@ scene_geocode() {
        name: ([.name, (.admin1 // empty)] | map(select(type == "string" and . != "")) | join(", ") | .[0:80])}
   ' "$tmp" 2>/dev/null)
   rm -f "$tmp"
-  [[ -n $hit ]] || return 1
-
-  local lat lon place
-  lat=$("$JQ" -r '.lat' <<<"$hit"); lon=$("$JQ" -r '.lon' <<<"$hit"); place=$("$JQ" -r '.name' <<<"$hit")
-  scene_valid_coords "$lat" "$lon" || return 1
-  tmp=$(mktemp "$SCENE_CACHE/geocode.XXXXXX") || return 1
-  { "$JQ" -c . "$cache" 2>/dev/null || echo '{}'; } |
-    "$JQ" -c --arg q "$query" --argjson v "$hit" '.[$q] = $v' >"$tmp" && "$MV" "$tmp" "$cache"
+  local lat="" lon="" place=""
+  if [[ -n $hit ]]; then
+    lat=$("$JQ" -r '.lat' <<<"$hit"); lon=$("$JQ" -r '.lon' <<<"$hit"); place=$("$JQ" -r '.name' <<<"$hit")
+  fi
+  if ! scene_valid_coords "$lat" "$lon"; then
+    log "bing-wallpaper: Open-Meteo does not know the place \"$query\"; asking again tomorrow"
+    scene_geocode_store "$query" "{\"miss\": $now}"
+    return 1
+  fi
+  scene_geocode_store "$query" "$hit"
   printf '%s %s %s\n' "$lat" "$lon" "$place"
+}
+
+# Remember one geocoding answer (JSON) for QUERY.
+scene_geocode_store() {
+  local cache="$SCENE_CACHE/geocode.json" tmp
+  tmp=$(mktemp "$SCENE_CACHE/geocode.XXXXXX") || return 1
+  if { "$JQ" -c . "$cache" 2>/dev/null || echo '{}'; } |
+     "$JQ" -c --arg q "$1" --argjson v "$2" 'if type == "object" then . else {} end | .[$q] = $v' >"$tmp"; then
+    "$MV" "$tmp" "$cache"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+# Coordinates typed into sceneLocation, in the usual forms: "39.74,-104.99",
+# "39.74 -104.99", "+39.74; -104.99", "39.74°N, 104.99°W". Prints "lat lon".
+scene_parse_coords() {
+  local s="${1^^}" la lo
+  local -a t
+  s=${s//°/ }; s=${s//[,;]/ }
+  s=$(sed -E 's/([0-9])([NSEW])/\1 \2/g' <<<"$s")
+  read -ra t <<<"$s"
+  if (( ${#t[@]} == 2 )); then
+    la=${t[0]} lo=${t[1]}
+  elif (( ${#t[@]} == 4 )) && [[ ${t[1]} == [NS] && ${t[3]} == [EW] ]]; then
+    la=${t[0]} lo=${t[2]}
+    [[ $la != -* && $lo != -* ]] || return 1
+    [[ ${t[1]} == S ]] && la="-${la#+}"
+    [[ ${t[3]} == W ]] && lo="-${lo#+}"
+  else
+    return 1
+  fi
+  la=${la#+} lo=${lo#+}
+  [[ $la =~ ^-?[0-9]{1,2}(\.[0-9]+)?$ && $lo =~ ^-?[0-9]{1,3}(\.[0-9]+)?$ ]] || return 1
+  scene_valid_coords "$la" "$lo" || return 1
+  printf '%s %s\n' "$la" "$lo"
+}
+
+# Text that is plainly meant as coordinates: digits, signs, separators and
+# compass letters only. It is never sent to the geocoder as a place name,
+# even when it cannot be read (it would give the place away at full
+# precision for nothing).
+scene_coords_like() {
+  local re='^[-+0-9.,;°[:space:]NSEW]+$'
+  [[ $1 =~ [0-9] && ${1^^} =~ $re ]]
 }
 
 # Decide where the scene's clock and weather come from. Sets
@@ -180,15 +236,11 @@ scene_resolve_location() {
   LOC_LAT="" LOC_LON="" LOC_NAME="" LOC_SOURCE="" LOC_CLOCK="$clock"
 
   if [[ $clock == here ]]; then
-    # Copy the match first: the validation below runs regexes of its own.
-    if [[ $want =~ ^[[:space:]]*(-?[0-9]{1,2}(\.[0-9]+)?)[[:space:]]*,[[:space:]]*(-?[0-9]{1,3}(\.[0-9]+)?)[[:space:]]*$ ]]; then
-      local la=${BASH_REMATCH[1]} lo=${BASH_REMATCH[3]}
-      if scene_valid_coords "$la" "$lo"; then
-        LOC_LAT=$la LOC_LON=$lo LOC_NAME="$la, $lo" LOC_SOURCE=setting
-        return 0
-      fi
+    if coords=$(scene_parse_coords "$want"); then
+      LOC_LAT=${coords% *} LOC_LON=${coords#* } LOC_NAME="${coords% *}, ${coords#* }" LOC_SOURCE=setting
+      return 0
     fi
-    if [[ -n $want && $want != auto ]] && hit=$(scene_geocode "$want"); then
+    if [[ -n $want && $want != auto ]] && ! scene_coords_like "$want" && hit=$(scene_geocode "$want"); then
       LOC_LAT=${hit%% *}; hit=${hit#* }
       LOC_LON=${hit%% *}; LOC_NAME=${hit#* }
       LOC_SOURCE=geocode
@@ -283,9 +335,14 @@ scene_weather_usable() {
 #   code cover(0-100) precip(mm) snowfall(cm) temp(C) visibility(m) wind(km/h) winddir utcoffset tz
 # The current conditions answer for the current hour; the hourly forecast for
 # any other (and for the current one when the cache is older than an hour).
+# With KEY ("lat,lon" rounded as scene_weather_refresh keys it), a forecast
+# for another place does not answer: after a move, offline, no weather beats
+# the old place's.
+#   scene_weather_at EPOCH [KEY]
 scene_weather_at() {
   local epoch="$1" file="$SCENE_CACHE/weather.json" fetched now
   [[ -s $file ]] || return 1
+  [[ -z ${2:-} || $(cat "$SCENE_CACHE/weather.key" 2>/dev/null) == "$2" ]] || return 1
   fetched=$("$STAT" -c %Y "$file" 2>/dev/null || echo 0)
   now=$(date +%s)
   "$JQ" -r --argjson t "$epoch" --argjson fresh "$(( now - fetched < WEATHER_FRESH_SECONDS ? 1 : 0 ))" '

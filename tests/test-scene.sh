@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lib/scene.sh end to end, on a synthetic picture: scene_sync writes this
-# hour's frame, puts it on the desktop as <picture>-live-HH.jpg and writes a
+# hour's frame, puts it on the desktop as <picture>-live-HH-NNNNN.jpg and writes a
 # scene.json of the shape the QML side reads; the hour turning, a wallpaper
 # that is not ours, the scene switched off, no ImageMagick, the AI gating, and
 # Bing's homepage model. The state helpers come straight out of
@@ -66,8 +66,18 @@ source "$ROOT/lib/scene.sh"
 sleep() { :; }
 
 declare -A SETTINGS=()
+# Settings as the user stores them (shell.json), so that the AI pass, which
+# reads them again as it goes, sees them too.
+setting() {
+  [[ -s $SHELL_JSON ]] || { mkdir -p "${SHELL_JSON%/*}"; echo '{"plugins":[]}' >"$SHELL_JSON"; }
+  "$JQ" --arg id "$PLUGIN_ID" --arg k "$1" --arg v "$2" '
+    .plugins = ((.plugins // []) | if any(.id == $id) then . else . + [{id: $id}] end
+                | map(if .id == $id then .[$k] = (try ($v | fromjson) catch $v) else . end))' \
+    "$SHELL_JSON" >"$SHELL_JSON.tmp" && mv "$SHELL_JSON.tmp" "$SHELL_JSON"
+  SETTINGS[$1]=$2
+}
 load_settings
-SETTINGS[sceneLocation]="Englewood, CO"
+setting sceneLocation "Englewood, CO"
 
 # Today's picture, as a fetch leaves it.
 pic="$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US.jpg"
@@ -92,10 +102,11 @@ t_ok "scene.json sun, layer and ai have every field" "$JQ" -e '
   (.layer | has("enabled") and has("motion") and has("caption") and has("rain") and has("snow") and has("fog") and has("lightning") and has("stars") and has("wind") and has("units")) and
   (.ai | has("provider") and has("setting") and has("engine") and has("keys") and has("imagesToday") and has("claudeToday") and has("limit") and has("lastError") and has("paused"))' "$SCENE_FILE"
 frame=$(scene .frame)
-live="$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-02.jpg"
+live=$(scene .background)
 t_eq "the frame is this hour's" "$STATE_DIR/scene/20261210-en-US-TestPicture/frame-2026121102.jpg" "$frame"
 t_eq "... a 960x540 JPEG" "960 540 JPEG" "$(magick "$frame" -format '%w %h %m' info: 2>/dev/null)"
-t_eq "the background is <picture>-live-HH.jpg (UTC hour)" "$live" "$(scene .background)"
+t_match "the background is <picture>-live-HH-NNNNN.jpg (UTC hour, revision)" \
+  "^$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-02-[0-9]{5}\.jpg\$" "$live"
 t_ok "... with the frame's pixels" cmp -s "$frame" "$live"
 t_eq "... and it is on the desktop" "$live" "$(readlink -f "$CURRENT")"
 t_eq "state.json records it as sceneImage" "$live" "$(state_get sceneImage)"
@@ -126,11 +137,25 @@ t_eq "... and renders nothing" 1000000000 "$(stat -c %Y "$frame")"
 t_ok "... and keeps the sky mask (stars and lightning need it)" "$JQ" -e '.skyMask != "" and .skyMask != null' "$SCENE_FILE"
 touch -d "@$stamp" "$frame"
 
+# The weather turns within the hour: a new frame, under a new name, so that
+# Omarchy (which keys images by path) shows it.
+cp "$SCENE_CACHE/weather.json" "$T/weather.saved"
+"$JQ" -c '.current.weather_code = 63 | .current.precipitation = 2 | .current.cloud_cover = 100' "$T/weather.saved" >"$SCENE_CACHE/weather.json"
+n=$(bg_sets)
+t_ok "scene_sync after the weather turned" scene_sync --at "$(( NOW + 900 ))"
+t_eq "... redraws the hour as rain" rain "$(scene .weather.sky)"
+t_eq "... and sets it under a new name" "$(( n + 1 ))|true" "$(bg_sets)|$([[ $(readlink -f "$CURRENT") != "$live" ]] && echo true)"
+t_ok "... with the new pixels" cmp -s "$(scene .frame)" "$(readlink -f "$CURRENT")"
+t_eq "... and the old name is gone" "" "$(ls -- "$live" 2>/dev/null)"
+cp "$T/weather.saved" "$SCENE_CACHE/weather.json"
+scene_sync --at "$NOW" >/dev/null 2>&1
+
 # ------------------------------------------------------------ next hour
 
 t_ok "scene_sync an hour later" scene_sync --at "$(( NOW + 3600 ))"
-t_eq "... puts up the next hour's frame" "$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-03.jpg" "$(readlink -f "$CURRENT")"
-t_eq "... and removes the last hour's" "" "$(cd "$BACKGROUNDS_DIR" && ls -- *-live-02.jpg 2>/dev/null)"
+t_match "... puts up the next hour's frame" "^$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-03-[0-9]{5}\.jpg\$" "$(readlink -f "$CURRENT")"
+t_eq "... and removes the last hour's" "" "$(cd "$BACKGROUNDS_DIR" && ls -- *-live-02-*.jpg 2>/dev/null)"
+live3=$(readlink -f "$CURRENT")
 t_eq "... and the filmstrip has both hours" "2026121102 2026121103" "$(scene '[.day[].hour] | join(" ")')"
 
 # ------------------------------------------------ a wallpaper of your own
@@ -155,12 +180,13 @@ t_eq "... without calling omarchy-theme-bg-set" "$n" "$(bg_sets)"
 # Today's original, as the plugin set it, is ours to replace.
 ln -sfn "$pic" "$CURRENT"
 t_ok "scene_sync with today's original on" scene_sync --at "$(( NOW + 7200 ))"
-t_eq "... replaces it with this hour's frame" "$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-04.jpg" "$(readlink -f "$CURRENT")"
+t_match "... replaces it with this hour's frame" "^$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-04-[0-9]{5}\.jpg\$" "$(readlink -f "$CURRENT")"
+live4=$(readlink -f "$CURRENT")
 
 # A symlinked config folder (stow, a linked $HOME) still counts as ours.
 mkdir -p "$T/linked"
 ln -sfn "$BACKGROUNDS_DIR" "$T/linked/backgrounds"
-ln -sfn "$T/linked/backgrounds/2026-12-10-TestPicture-en-US-live-04.jpg" "$CURRENT"
+ln -sfn "$T/linked/backgrounds/${live4##*/}" "$CURRENT"
 (
   BACKGROUNDS_DIR="$T/linked/backgrounds"
   write_state image="$T/linked/backgrounds/2026-12-10-TestPicture-en-US.jpg"
@@ -170,7 +196,7 @@ ln -sfn "$T/linked/backgrounds/2026-12-10-TestPicture-en-US-live-04.jpg" "$CURRE
   t_eq "... and names the resolved path for the layer" "$(readlink -f "$CURRENT")" "$(scene .background)"
   write_state image="$pic"
 )
-ln -sfn "$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-03.jpg" "$CURRENT"
+ln -sfn "$live3" "$CURRENT"
 
 # ------------------------------------------------- what the QML side keys on
 
@@ -179,13 +205,13 @@ t_ok "scene.json has a URL-safe frame revision" "$JQ" -e '.revision | type == "s
 t_ok "... and every filmstrip frame has one" "$JQ" -e '[.day[].revision | type == "string" and test("^[A-Za-z0-9._-]+$")] | all' "$SCENE_FILE"
 t_eq "the hour's revision is the frame's signature" "$(tr -c 'A-Za-z0-9.\n-' _ <"$(scene .frame).sig")" "$(scene .revision)"
 t_ok "scene.json has the clock's UTC offset in seconds" "$JQ" -e '.utcOffset | type == "number" and . > -50400 and . < 50400' "$SCENE_FILE"
-SETTINGS[units]=auto SETTINGS[market]=de-DE
+setting units auto; setting market de-DE
 scene_sync --at "$NOW"
 t_eq "units auto resolves to metric outside en-US" metric "$(scene .layer.units)"
-SETTINGS[units]=imperial
+setting units imperial
 scene_sync --at "$NOW"
 t_eq "an explicit unit passes through" imperial "$(scene .layer.units)"
-SETTINGS[units]=auto SETTINGS[market]=en-US
+setting units auto; setting market en-US
 
 # ------------------------------------------------------- the AI gating
 
@@ -198,8 +224,13 @@ t_eq "... and says which keys are stored" "true false false" "$(scene '[.ai.keys
 # to bible-args.
 BIBLE_CALLS="$T/bible-calls" BIBLE_ARGS="$T/bible-args"
 # shellcheck disable=SC2034  # AI_ERROR is read by lib/scene.sh
-ai_bible() { printf '%s\n' "$8" >>"$BIBLE_CALLS"; printf '%s\n' "${@:3}" >>"$BIBLE_ARGS"; AI_ERROR="stub"; return 1; }
-SETTINGS[sceneEngine]=local
+# STUB_ANSWERED=0 plays a request that never got an answer (offline).
+ai_bible() {
+  printf '%s\n' "$8" >>"$BIBLE_CALLS"; printf '%s\n' "${@:3}" >>"$BIBLE_ARGS"
+  AI_ERROR="stub" AI_ANSWERED=${STUB_ANSWERED:-1}
+  return 1
+}
+setting sceneEngine local
 scene_sync --at "$NOW"
 # The README promises that `local` never calls an AI service: these two and
 # the place check below are privacy promises, so they fail the run.
@@ -207,31 +238,81 @@ t_eq "sceneEngine=local: no AI pass wanted" false "$(scene .wantsAhead)"
 rm -f "$BIBLE_CALLS"
 scene_ahead >/dev/null 2>&1
 t_ok "sceneEngine=local: the AI pass never calls Claude (no upload to Anthropic)" test ! -s "$BIBLE_CALLS"
-SETTINGS[sceneEngine]=auto
+setting sceneEngine auto
 rm -f "$BIBLE_CALLS" "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
 scene_ahead >/dev/null 2>&1
 t_eq "sceneEngine=auto: the AI pass asks Claude for the bible once" 1 "$(wc -l <"$BIBLE_CALLS" 2>/dev/null | tr -d ' ')"
 t_eq "... with the picture's place" "Cheshire, England" "$(head -1 "$BIBLE_CALLS")"
 t_ok "... and a failure is remembered, not retried every tick" test -e "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
+# No answer at all (offline): not the picture's fault, so asked again in an hour.
+rm -f "$BIBLE_CALLS" "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
+STUB_ANSWERED=0 scene_ahead >/dev/null 2>&1
+t_not "no answer from Claude is not a failure for the picture" test -e "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
+STUB_ANSWERED=0 scene_ahead >/dev/null 2>&1
+t_eq "... but Claude is left alone for an hour" 1 "$(wc -l <"$BIBLE_CALLS" 2>/dev/null | tr -d ' ')"
+scene_sync --at "$NOW"
+t_eq "... and no AI pass is asked for meanwhile" false "$(scene .wantsAhead)"
+"$JQ" -c 'del(.["retry-anthropic"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
 # Without a map place from Bing, the user's own place must not stand in.
 write_state mapPlace=""
 rm -f "$BIBLE_CALLS" "$BIBLE_ARGS" "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
 scene_ahead >/dev/null 2>&1
-t_not "the bible request never names the user's own place" grep -qs "Englewood" "$BIBLE_ARGS"
+t_ok "the bible is asked for without a map place" test -s "$BIBLE_ARGS"
+t_not "... and the request never names the user's own place" grep -qs "Englewood" "$BIBLE_ARGS"
 write_state mapPlace="Cheshire, England"
-rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic"
+
+# Keyframes. The stub paints a flat frame (STUB_OK=1) or fails; STUB_ANSWERED
+# says whether the provider answered at all, STUB_THEN runs after the call.
+ai_set_key gemini <<<"AIzaSyTESTKEYabcdefghijklmnop" 2>/dev/null
+RELIGHT_LOG="$T/relight-calls"
+ai_relight() {
+  echo "$3" >>"$RELIGHT_LOG"
+  AI_ANSWERED=${STUB_ANSWERED:-1} AI_FAIL_KIND=${STUB_KIND:-error} AI_ERROR=stub
+  [[ ${STUB_OK:-0} == 1 ]] && magick -size 1920x1080 xc:'#556677' "$5"
+  [[ -n ${STUB_THEN:-} ]] && eval "$STUB_THEN"
+  [[ ${STUB_OK:-0} == 1 ]]
+}
+relights() { if [[ -f $RELIGHT_LOG ]]; then wc -l <"$RELIGHT_LOG" | tr -d ' '; else echo 0; fi; }
+images() { scene_ai_usage | "$JQ" -r '.images // 0'; }
+scene_sync --at "$NOW"
+t_eq "with an image key and frames to paint, the AI pass is wanted" "true|gemini" "$(scene '[.wantsAhead, .ai.provider] | map(tostring) | join("|")')"
+STUB_ANSWERED=0 scene_ahead >/dev/null 2>&1
+t_eq "a keyframe request that got no answer was sent once" 1 "$(relights)"
+t_eq "... costs nothing from the day's budget" 0 "$(images)"
+t_eq "... and leaves the provider alone for an hour" "" "$(scene_ai_provider)"
+STUB_ANSWERED=0 scene_ahead >/dev/null 2>&1
+t_eq "... so the next pass sends nothing" 1 "$(relights)"
+"$JQ" -c 'del(.["retry-gemini"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
+STUB_ANSWERED=1 scene_ahead >/dev/null 2>&1
+t_eq "a refused request counts against the budget" 1 "$(images)"
+"$JQ" -c 'del(.["retry-gemini"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
+# The scene's AI turned off while the pass paints: nothing more is sent.
+n=$(relights)
+STUB_OK=1 STUB_THEN='setting sceneEngine local' scene_ahead >/dev/null 2>&1
+t_eq "sceneEngine=local set during the pass stops it after the frame in hand" "$(( n + 1 ))" "$(relights)"
+t_eq "... which counts once" 2 "$(images)"
+setting sceneEngine auto
+n=$(relights)
+STUB_OK=1 scene_ahead >/dev/null 2>&1
+t_ok "the pass paints the rest of the day" test "$(relights)" -gt "$n"
+t_eq "... one count each" "$(( 2 + $(relights) - n ))" "$(images)"
+scene_sync --at "$NOW"
+t_eq "with every frame painted, no AI pass is asked for" false "$(scene .wantsAhead)"
+t_ok "... and no AI scratch directory is left behind" bash -c "! compgen -G '$XDG_RUNTIME_DIR/bing-ai.*' >/dev/null"
+unset -f ai_relight
+rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic" "$CONFIG_HOME/bing-wallpaper/keys/gemini"
 
 # ------------------------------------------------------- turning it off
 
-ln -sfn "$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-03.jpg" "$CURRENT"
-SETTINGS[scene]=false
+ln -sfn "$live3" "$CURRENT"
+setting scene false
 t_ok "scene_sync with the scene off" scene_sync --at "$NOW"
 t_eq "... writes the disabled form" "false|off" "$(scene '[.enabled, .reason] | map(tostring) | join("|")')"
 t_eq "... puts the original picture back" "$pic" "$(readlink -f "$CURRENT")"
 t_eq "... removes every live frame from the backgrounds" "" "$(cd "$BACKGROUNDS_DIR" && ls -- *-live-*.jpg 2>/dev/null)"
 t_eq "... and clears sceneImage" "" "$(state_get sceneImage)"
 # shellcheck disable=SC2034  # read by lib/scene.sh
-SETTINGS[scene]=true
+setting scene true
 
 mkdir -p "$T/nomagick"
 for tool in date mkdir mktemp; do ln -s "$(command -v "$tool")" "$T/nomagick/$tool"; done

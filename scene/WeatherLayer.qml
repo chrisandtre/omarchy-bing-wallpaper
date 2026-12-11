@@ -408,10 +408,16 @@ Item {
   readonly property real lean: windLevel * 20
   readonly property real rainRate: Math.min(1, rainLevel * 8) * (0.25 + 0.75 * rainLevel)
 
+  // When the rain stops, the streaks in the air finish their fall (under two
+  // seconds) instead of vanishing mid-air.
+  readonly property bool raining: rainLevel > 0.002
+  onRainingChanged: if (!raining) rainLinger.restart()
+  Timer { id: rainLinger; interval: 3000 }
+
   ParticleSystem {
     id: rainSystem
     anchors.fill: parent
-    running: root.rainLevel > 0.002
+    running: root.raining || rainLinger.running
     paused: root.paused
   }
 
@@ -503,10 +509,16 @@ Item {
   readonly property real snowRate: Math.min(1, snowLevel * 8) * (0.3 + 0.7 * snowLevel)
   readonly property real drift: windLevel * 55 * unit
 
+  // When the snow stops, the flakes in the air fall out of the picture (the
+  // far ones take about half a minute) instead of vanishing all at once.
+  readonly property bool snowing: snowLevel > 0.002
+  onSnowingChanged: if (!snowing) snowLinger.restart()
+  Timer { id: snowLinger; interval: 36000 }
+
   ParticleSystem {
     id: snowSystem
     anchors.fill: parent
-    running: root.snowLevel > 0.002
+    running: root.snowing || snowLinger.running
     paused: root.paused
   }
 

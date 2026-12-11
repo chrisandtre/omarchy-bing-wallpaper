@@ -17,8 +17,9 @@ All notable changes to this project are documented here. The format follows
   (`lib/sun.awk`); the weather comes from Open-Meteo, for coordinates rounded
   to two decimals, about once an hour. "Here" is your time zone's principal
   city out of the box, found without a network request; `sceneLocation` takes
-  a place name (looked up once with Open-Meteo's geocoder) or `lat,lon`
-  instead. On by default; `scene=false` puts the original picture back. The
+  a place name (looked up once with Open-Meteo's geocoder; a name it does
+  not know is tried again a day later) or coordinates (`39.74,-104.99`,
+  `39.74°N 104.99°W`), which are never sent to the geocoder. On by default; `scene=false` puts the original picture back. The
   theme keeps the original picture's palette.
 - **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
   upload. A light model for the sun's height grades exposure, colour and
@@ -34,9 +35,12 @@ All notable changes to this project are documented here. The format follows
   day and each sky the forecast brings; every hour shows the nearest keyframe
   graded to the exact height of the sun. The AI pass runs as its own job
   (`bing-wallpaper scene --ahead`, ten-minute deadline), never inside a
-  refresh, and within `aiDailyLimit` image generations a day (12 by default).
-  A rejected key or a spent quota pauses that provider for the day; whatever
-  is not painted is relit locally. `sceneEngine=local` keeps everything local.
+  refresh, and within `aiDailyLimit` image generations a day (12 by default;
+  only requests the provider answered count). A rejected key or a spent quota
+  pauses that provider for the day; no answer at all (offline, a server
+  error) leaves it alone for an hour. Whatever is not painted is relit
+  locally. `sceneEngine=local` keeps everything local, and takes effect
+  before the next upload even while a pass is running.
 - **Living layer.** A click-through window per screen on the Bottom layer,
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans
@@ -44,9 +48,8 @@ All notable changes to this project are documented here. The format follows
   and a quiet caption with the place, the time and the weather (`sceneLayer`,
   `sceneMotion`, `sceneCaption`). Its motion pauses whenever a window or a
   special workspace is open, it stops drawing under a fullscreen app, and it
-  steps aside when the wallpaper on
-  screen is not the scene's. `sceneMotion=false` makes it a transparent
-  weather-only overlay.
+  steps aside when the wallpaper on screen is not the scene's.
+  `sceneMotion=false` makes it a transparent weather-only overlay.
 - **Through the day** in the panel: the frame on screen, the sun and weather
   in a line with the Open-Meteo credit, a filmstrip of today's hourly frames,
   and which engine painted them. New controls for the living scene, its clock,

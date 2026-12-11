@@ -233,7 +233,13 @@ for AWK in "${AWKS[@]}"; do
 
   GEOCODE_FIXTURE="$FIX/geocode-none.json"
   t_not "$tag scene_geocode: no results is a failure" scene_geocode 'Nowhere at all'
-  t_not "$tag scene_geocode: ... and is not cached" "$JQ" -e 'has("Nowhere at all")' "$SCENE_CACHE/geocode.json"
+  t_ok "$tag scene_geocode: ... remembered as a miss" "$JQ" -e '.["Nowhere at all"] | (.miss | type) == "number" and (has("lat") | not)' "$SCENE_CACHE/geocode.json"
+  n=$(fetches)
+  t_not "$tag scene_geocode: ... so asking again fails" scene_geocode 'Nowhere at all'
+  t_eq "$tag scene_geocode: ... without a request" "$n" "$(fetches)"
+  "$JQ" -c '.["Nowhere at all"].miss = 1000' "$SCENE_CACHE/geocode.json" >"$T/gc.json" && mv "$T/gc.json" "$SCENE_CACHE/geocode.json"
+  scene_geocode 'Nowhere at all' >/dev/null
+  t_eq "$tag scene_geocode: a day-old miss is asked about again" "$(( n + 1 ))" "$(fetches)"
   "$JQ" -c '.results[0].latitude = 123' "$FIX/geocode-englewood.json" >"$T/geocode-bad.json"
   GEOCODE_FIXTURE="$T/geocode-bad.json"
   t_not "$tag scene_geocode: impossible coordinates are refused" scene_geocode 'Badplace'
@@ -243,6 +249,7 @@ for AWK in "${AWKS[@]}"; do
   t_ok "$tag scene_geocode: place names are cut to 80 characters" test "${#place}" -le 80
   FETCH_FAILS=1
   t_not "$tag scene_geocode: a failed request is a failure" scene_geocode 'Offline'
+  t_not "$tag scene_geocode: ... and is not remembered" "$JQ" -e 'has("Offline")' "$SCENE_CACHE/geocode.json"
   FETCH_FAILS=0
   GEOCODE_FIXTURE="$FIX/geocode-englewood.json"
 
@@ -258,6 +265,21 @@ for AWK in "${AWKS[@]}"; do
   SETTINGS[sceneLocation]="39.74,-104.99"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: the README's form, 39.74,-104.99" "39.74 -104.99 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
+  for form in "39.74 -104.99" "+39.74; -104.99" "39.74°N, 104.99°W" "39.74 N 104.99 W" "39.74n,104.99w"; do
+    t_eq "$tag scene_parse_coords: $form" "39.74 -104.99" "$(scene_parse_coords "$form")"
+  done
+  t_eq "$tag scene_parse_coords: the southern and eastern hemispheres" "-33.87 151.21" "$(scene_parse_coords "33.87°S 151.21°E")"
+  for form in "39.7410" "39.74 -104.99 7" "-39.74 N 104.99 W" "95.1, 10" "Englewood, CO" ""; do
+    t_not "$tag scene_parse_coords: not coordinates: '$form'" scene_parse_coords "$form"
+  done
+  n=$(fetches)
+  SETTINGS[sceneLocation]="39.7410 -104.9903 55"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: unreadable coordinates are never sent to the geocoder" "$n" "$(fetches)"
+  t_not "$tag scene_resolve_location: ... nor taken for a place" test "$LOC_SOURCE" = geocode
+  t_ok "$tag scene_coords_like: Sydney's" scene_coords_like "33.87°S 151.21°E"
+  t_not "$tag scene_coords_like: not a place name" scene_coords_like "Sewanee"
+  t_not "$tag scene_coords_like: not a place name with a number" scene_coords_like "Area 51, NV"
   SETTINGS[sceneLocation]="Englewood, CO"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a place name is geocoded" "39.64777 -104.98776 geocode Englewood, Colorado" "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_NAME"
@@ -309,6 +331,9 @@ for AWK in "${AWKS[@]}"; do
   t_not "$tag scene_weather_at: an hour without a weather code" scene_weather_at 1796967000
   t_not "$tag scene_weather_at: before the forecast" scene_weather_at 1796947199
   t_not "$tag scene_weather_at: after the forecast" scene_weather_at 1796976000
+  t_eq "$tag scene_weather_at: the place's own forecast" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver" \
+    "$(scene_weather_at 1796963400 "39.65,-104.99")"
+  t_not "$tag scene_weather_at: never another place's forecast" scene_weather_at 1796963400 "48.21,16.37"
   "$JQ" -c '.timezone = "America/Denver; rm -rf ~" | del(.utc_offset_seconds)' "$FIX/forecast-englewood.json" >"$SCENE_CACHE/weather.json"
   touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
   t_eq "$tag scene_weather_at: an odd time zone name is not passed on" "0 5 0 0 8 30000 5 180 0 -" "$(scene_weather_at 1796947200)"
