@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   city out of the box, found without a network request; `sceneLocation` takes
   a place name (looked up once with Open-Meteo's geocoder; a name it does
   not know is tried again a day later) or coordinates (`39.74,-104.99`,
-  `39.74°N 104.99°W`), which are never sent to the geocoder. On by default; `scene=false` puts the original picture back. The
+  `39.74°N 104.99°W`, `39°44′21″N 104°59′05″W`), which are never sent to the
+  geocoder. On by default; `scene=false` puts the original picture back. The
   theme keeps the original picture's palette.
 - **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
   upload. A light model for the sun's height grades exposure, colour and
@@ -36,11 +37,14 @@ All notable changes to this project are documented here. The format follows
   graded to the exact height of the sun. The AI pass runs as its own job
   (`bing-wallpaper scene --ahead`, ten-minute deadline), never inside a
   refresh, and within `aiDailyLimit` image generations a day (12 by default;
-  only requests the provider answered count). A rejected key or a spent quota
-  pauses that provider for the day; no answer at all (offline, a server
-  error) leaves it alone for an hour. Whatever is not painted is relit
-  locally. `sceneEngine=local` keeps everything local, and takes effect
-  before the next upload even while a pass is running.
+  every request the provider answered, or had in full and did not answer in
+  time, counts). A rejected key or a spent quota pauses that provider for
+  the day; a request that never reached it (offline) or that it failed
+  itself (a server error) costs nothing and leaves it alone for an hour.
+  Whatever is not painted is relit locally. `sceneEngine=local` keeps
+  everything local. Settings changed while a pass runs take effect before
+  its next upload, and the scene bible waits (up to three hours) for Bing's
+  story of the picture.
 - **Living layer.** A click-through window per screen on the Bottom layer,
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans
@@ -76,7 +80,8 @@ All notable changes to this project are documented here. The format follows
 - The lock screen's caption also shows over the hourly frame.
 - New network hosts, all https-only with size-capped responses:
   `www.bing.com/hp/api/model` once a day for the picture's story and
-  coordinates; `api.open-meteo.com` and `geocoding-api.open-meteo.com` while
+  coordinates (hourly while the picture's entry is missing);
+  `api.open-meteo.com` and `geocoding-api.open-meteo.com` while
   the scene is on; and only with a key stored, `api.anthropic.com`,
   `generativelanguage.googleapis.com` and `api.openai.com`. The README's
   Privacy section lists what goes where.

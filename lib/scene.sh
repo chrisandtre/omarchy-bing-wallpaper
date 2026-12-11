@@ -118,20 +118,46 @@ scene_update_story() {
 # was reached (a new picture, the scene switched on later, a setting). The
 # last picture's headline and coordinates are cleared at once, so they can
 # never place or caption this one; Bing's entry fills them when it appears
-# (scene_bing_model asks once an hour at most). Succeeds when state changed.
+# (scene_bing_model asks once an hour at most). A picture older than
+# everything Bing's homepage still carries (a week) is settled without one.
+# Succeeds when state changed.
 scene_ensure_story() {
   local id="$PIC_ID" market changed=1
   [[ -n $id && $(state_get storyFor) != "$id" ]] || return 1
   if [[ $(state_get storyCleared) != "$id" ]]; then
-    write_state headline="" description="" lat="" lon="" mapPlace="" storyFor="" storyCleared="$id"
+    write_state headline="" description="" lat="" lon="" mapPlace="" storyFor="" \
+      storyCleared="$id" storyClearedAt="$(now_epoch)"
     changed=0
   fi
   market=$(state_get market)
-  if [[ -n $market ]] && scene_update_story "$market" "${id%%-*}"; then
+  [[ -n $market ]] || return "$changed"
+  if scene_update_story "$market" "${id%%-*}" || scene_story_gone "$market" "${id%%-*}"; then
     write_state storyFor="$id"
     changed=0
   fi
   return "$changed"
+}
+
+# Whether Bing's homepage can no longer describe DAY: the cached model (a
+# week of entries) starts after it, and a newer copy would only move on.
+scene_story_gone() {
+  local cache="$SCENE_CACHE/model-$1.json"
+  [[ -s $cache ]] &&
+    "$JQ" -e --arg d "$2" '[.MediaContents[]? | .Ssd | strings] | length > 0 and min > $d' "$cache" >/dev/null 2>&1
+}
+
+# The story is settled once Bing gave it (or can no longer), or three hours
+# after the picture arrived without one: the scene bible waits for it, since
+# it is written once, but a picture Bing's homepage never describes still
+# gets one.
+SCENE_STORY_WAIT_SECONDS=10800
+scene_story_settled() {
+  local at
+  [[ $(state_get storyFor) == "$PIC_ID" ]] && return 0
+  [[ $(state_get storyCleared) == "$PIC_ID" ]] || return 1
+  at=$(state_get storyClearedAt)
+  [[ $at =~ ^[0-9]{1,12}$ ]] || return 0
+  (( $(now_epoch) - at >= SCENE_STORY_WAIT_SECONDS ))
 }
 
 # ---------------------------------------------------------------- the hour
@@ -417,13 +443,14 @@ scene_make_keyframe() {
   prompt=$(mktemp "$PIC_DIR/prompt.XXXXXX") || return 1
   while (( tries < 2 )); do
     tries=$(( tries + 1 ))
-    (( $(scene_ai_images_left) > 0 )) || break
+    # Settings may have changed while this pass ran (the scene or its AI
+    # turned off, another provider, a removed key, a lower limit): the whole
+    # gate again, before every upload.
+    load_settings
+    scene_enabled && [[ $(scene_ai_provider) == "$provider" ]] || break
     # An image and a critique take a minute or two; do not start one late.
     (( $(ai_time_left) >= 120 )) || break
     ai_prompt "$PIC_DIR/bible.json" "$anchor" "$class" "$season" "$PIC_TITLE" "${PIC_PLACE:-$PIC_COPYRIGHT}" "$hint" "$prompt" || break
-    # sceneEngine=local, set while this pass ran, stops it before the next upload.
-    load_settings
-    [[ ${SETTINGS[sceneEngine]} == auto ]] || break
     log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
     if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
       # Only an answer counts against the day's budget (see AI_ANSWERED).
@@ -438,9 +465,10 @@ scene_make_keyframe() {
       break
     fi
     scene_ai_count images
-    # The critic is a filter, not a gate: if it cannot judge, the frame stands.
+    # The critic is a filter, not a gate: if it cannot judge (or may no
+    # longer be asked), the frame stands.
     load_settings
-    if [[ ${SETTINGS[aiCritic]} == true && ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
+    if scene_enabled && [[ ${SETTINGS[aiCritic]} == true && ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
        [[ -s $PIC_DIR/bible.json ]]; then
       scene_ai_count claude
       verdict=$(ai_critic "$PIC_IMAGE" "$key.new.jpg" "${SETTINGS[aiClaudeModel]}" "$PIC_DIR/bible.json" "$anchor" "$class")
@@ -654,7 +682,8 @@ scene_sync() {
 # keeps everything on this computer; aiProvider=off still allows Claude.
 scene_wants_bible() {
   [[ ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
-    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]] && ! scene_ai_waiting anthropic
+    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]] && ! scene_ai_waiting anthropic &&
+    scene_story_settled
 }
 
 # The AI pass: the scene bible, then keyframes for this hour and the rest of
@@ -720,6 +749,12 @@ scene_ahead() {
 scene_day_sheet() {
   local out="$1" class="${2:-}" t start hk frame list=() f
   scene_pic_from_state || { log "no picture yet; run fetch first"; return 1; }
+  # This picture's story (and place), never the last one's.
+  exec 7>"$SCENE_LOCK"
+  if flock -w 60 7; then
+    if scene_ensure_story; then scene_pic_from_state || { flock -u 7; return 1; }; fi
+    flock -u 7
+  fi
   scene_resolve_location || return 1
   scene_weather_refresh "$LOC_LAT" "$LOC_LON" || true
   relight_analyze "$PIC_IMAGE" "$PIC_DIR" || return 1

@@ -145,6 +145,15 @@ for n in 9 10 11; do echo 503 >"$MOCK_DIR/gemini.status.$n"; echo '{"error":{"co
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
 t_eq "a server that stays down is a passing failure (kind error, retried twice)" "1 error 11" "$rc $AI_FAIL_KIND $(cat "$MOCK_DIR/gemini.count")"
 t_eq "... and no answer: it costs nothing" 0 "$AI_ANSWERED"
+echo upload >"$MOCK_DIR/gemini.timeout.12"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "a request cut off after it went out is a failure, sent once" "1 12" "$rc $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and counts (the provider may finish and bill it)" 1 "$AI_ANSWERED"
+for n in 13 14 15; do echo connect >"$MOCK_DIR/gemini.timeout.$n"; done
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "no connection at all is retried twice" "1 15" "$rc $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and costs nothing" 0 "$AI_ANSWERED"
+t_ok "ai_http asks curl for the bytes it sent" grep -qF "size_upload" "$MOCK_DIR/argv.log"
 
 # ----------------------------------------------------------------- OpenAI
 
@@ -198,7 +207,7 @@ t_ok "ai_remove_key" ai_remove_key gemini
 t_not "... and the key is gone" ai_has_key gemini
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key10.jpg" 1920; rc=$?
 t_eq "no key, no request: kind auth" "1 auth" "$rc $AI_FAIL_KIND"
-t_eq "... and nothing was sent" 11 "$(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and nothing was sent" 15 "$(cat "$MOCK_DIR/gemini.count")"
 
 # ------------------------------------------------------- the pass's deadline
 

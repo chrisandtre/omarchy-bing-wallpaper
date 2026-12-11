@@ -1738,6 +1738,9 @@ main() {
     set)
       [[ $# -eq 2 ]] || fail "usage: bing-wallpaper set <key> <value>"
       set_setting "$1" "$2"
+      if [[ $1 == sceneLocation ]] && scene_coords_like "$2" && ! scene_parse_coords "$2" >/dev/null; then
+        log "bing-wallpaper: '$2' looks like coordinates but cannot be read, so it is not looked up as a place either; \"here\" stays your time zone's city. Try 39.74,-104.99 or 39°44′N 104°59′W."
+      fi
       # The screensaver toggle should take effect now, not at tomorrow's fetch.
       if [[ $1 == screensaver* ]]; then
         load_settings

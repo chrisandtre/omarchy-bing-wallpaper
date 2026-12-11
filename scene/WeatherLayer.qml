@@ -68,10 +68,12 @@ Item {
   property real snowLevel: clamp01(snow)
   property real fogLevel: clamp01(fog)
   property real starLevel: clamp01(stars)
-  Behavior on rainLevel { NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
-  Behavior on snowLevel { NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
-  Behavior on fogLevel { NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
-  Behavior on starLevel { NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
+  // Eased only where someone can see it: a covered screen takes the new
+  // weather at once rather than redrawing for half a minute to get there.
+  Behavior on rainLevel { enabled: !root.paused; NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
+  Behavior on snowLevel { enabled: !root.paused; NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
+  Behavior on fogLevel { enabled: !root.paused; NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
+  Behavior on starLevel { enabled: !root.paused; NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
 
   readonly property real light: clamp01(daylight)
   readonly property real windLevel: Math.max(-1, Math.min(1, Number(wind) || 0))
@@ -414,11 +416,16 @@ Item {
   onRainingChanged: if (!raining) rainLinger.restart()
   Timer { id: rainLinger; interval: 3000 }
 
+  // Qt un-pauses a particle system whenever it starts running, behind the
+  // binding's back: rain that begins under a window would fall (and redraw
+  // the screen) unseen. Put the pause back.
   ParticleSystem {
     id: rainSystem
     anchors.fill: parent
     running: root.raining || rainLinger.running
     paused: root.paused
+    onPausedChanged: if (!paused && root.paused) pause()
+    onRunningChanged: if (running && root.paused) pause()
   }
 
   ImageParticle {
@@ -520,6 +527,8 @@ Item {
     anchors.fill: parent
     running: root.snowing || snowLinger.running
     paused: root.paused
+    onPausedChanged: if (!paused && root.paused) pause()
+    onRunningChanged: if (running && root.paused) pause()
   }
 
   ImageParticle {

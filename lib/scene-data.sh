@@ -196,36 +196,88 @@ scene_geocode_store() {
 }
 
 # Coordinates typed into sceneLocation, in the usual forms: "39.74,-104.99",
-# "39.74 -104.99", "+39.74; -104.99", "39.74°N, 104.99°W". Prints "lat lon".
+# "39.74 -104.99", "+39.74; -104.99", "39.74°N, 104.99°W", "N 39.74 W 104.99",
+# "lat 39.74 lon -104.99", and degrees, minutes and seconds as Wikipedia
+# shows them, "39°44′21″N 104°59′05″W" (or with ' and '' for the marks).
+# Prints "lat lon".
 scene_parse_coords() {
-  local s="${1^^}" la lo
-  local -a t
-  s=${s//°/ }; s=${s//[,;]/ }
-  s=$(sed -E 's/([0-9])([NSEW])/\1 \2/g' <<<"$s")
-  read -ra t <<<"$s"
-  if (( ${#t[@]} == 2 )); then
-    la=${t[0]} lo=${t[1]}
-  elif (( ${#t[@]} == 4 )) && [[ ${t[1]} == [NS] && ${t[3]} == [EW] ]]; then
-    la=${t[0]} lo=${t[2]}
-    [[ $la != -* && $lo != -* ]] || return 1
-    [[ ${t[1]} == S ]] && la="-${la#+}"
-    [[ ${t[3]} == W ]] && lo="-${lo#+}"
-  else
-    return 1
-  fi
-  la=${la#+} lo=${lo#+}
+  local out la lo
+  out=$(scene_coords_awk parse "$1") || return 1
+  la=${out% *} lo=${out#* }
   [[ $la =~ ^-?[0-9]{1,2}(\.[0-9]+)?$ && $lo =~ ^-?[0-9]{1,3}(\.[0-9]+)?$ ]] || return 1
   scene_valid_coords "$la" "$lo" || return 1
   printf '%s %s\n' "$la" "$lo"
 }
 
-# Text that is plainly meant as coordinates: digits, signs, separators and
-# compass letters only. It is never sent to the geocoder as a place name,
-# even when it cannot be read (it would give the place away at full
-# precision for nothing).
-scene_coords_like() {
-  local re='^[-+0-9.,;°[:space:]NSEW]+$'
-  [[ $1 =~ [0-9] && ${1^^} =~ $re ]]
+# Text that is plainly meant as coordinates: a number with a degree, minute
+# or second mark anywhere in it, or nothing but numbers (two, or one with
+# "lat" or "lon"), signs, separators and compass letters. Such text is never sent to the
+# geocoder as a place name, even when it cannot be read: it would give the
+# place away at full precision for nothing. A postcode ("80202", "SW1") is
+# not coordinates and is looked up like any place.
+scene_coords_like() { scene_coords_awk like "$1"; }
+
+# The tokenizer behind both. The marks become d, m and s (lowercase: the
+# text itself is upper-cased first, so they cannot clash with N S E W).
+scene_coords_awk() {
+  local s="${2^^}"
+  s=${s//º/d}; s=${s//°/d}
+  s=${s//″/s}; s=${s//\'\'/s}
+  s=${s//′/m}; s=${s//’/m}; s=${s//\'/m}
+  "$AWK" -v mode="$1" -v s="$s" '
+    function num(t) { return t ~ /^[-+]?[0-9]+(\.[0-9]+)?$/ }
+    function hemi(t) { return t ~ /^[NSEW]$/ }
+    BEGIN {
+      words = gsub(/LATITUDE|LONGITUDE|LAT|LONG|LON|LNG/, " ", s)
+      gsub(/[,;\t]/, " ", s)
+      n = 0; bad = 0; marked = 0; L = length(s)
+      for (i = 1; i <= L; ) {
+        c = substr(s, i, 1)
+        if (c == " ") { i++; continue }
+        if (c ~ /[-+0-9.]/) {
+          for (j = i; j <= L && substr(s, j, 1) ~ /[-+0-9.]/; j++) ;
+          t[++n] = substr(s, i, j - i)
+          if (j <= L && substr(s, j, 1) ~ /[dms]/) marked = 1
+          i = j
+          continue
+        }
+        if (c ~ /[dmsNSEW]/) { t[++n] = c; i++; continue }
+        bad = 1; i++
+      }
+      nums = 0
+      for (k = 1; k <= n; k++) if (num(t[k])) nums++
+      if (mode == "like") exit !(marked || (!bad && (nums >= 2 || (words > 0 && nums >= 1))))
+      if (bad) exit 1
+      k = 1
+      for (c = 1; c <= 2; c++) {
+        h = ""
+        if (hemi(t[k])) { h = t[k]; k++ }
+        if (!num(t[k])) exit 1
+        raw = t[k]; k++
+        neg = raw ~ /^-/
+        sub(/^[-+]/, "", raw)
+        if (t[k] == "d") k++
+        mi = 0; se = 0; dms = 0
+        if (num(t[k]) && t[k + 1] == "m") {
+          mi = t[k] + 0; k += 2; dms = 1
+          if (num(t[k]) && t[k + 1] == "s") { se = t[k] + 0; k += 2 }
+        }
+        if (mi < 0 || mi >= 60 || se < 0 || se >= 60) exit 1
+        if (h == "" && hemi(t[k])) { h = t[k]; k++ }
+        if (h != "" && neg) exit 1
+        val[c] = dms ? sprintf("%.5f", raw + mi / 60 + se / 3600) : raw
+        sgn[c] = (neg || h == "S" || h == "W") ? "-" : ""
+        hem[c] = h
+      }
+      if (k <= n) exit 1
+      # "104.99W 39.74N": the compass letters say which is which.
+      if (hem[1] ~ /[EW]/ || hem[2] ~ /[NS]/) {
+        if (!(hem[1] ~ /[EW]/ && hem[2] ~ /[NS]/)) exit 1
+        tv = val[1]; val[1] = val[2]; val[2] = tv
+        tv = sgn[1]; sgn[1] = sgn[2]; sgn[2] = tv
+      }
+      printf "%s%s %s%s\n", sgn[1], val[1], sgn[2], val[2]
+    }'
 }
 
 # Decide where the scene's clock and weather come from. Sets

@@ -6,17 +6,25 @@
 #   $MOCK_DIR/<api>.status.<n>  HTTP status of the n-th call (default: <api>.status, then 200)
 #   $MOCK_DIR/<api>.body.<n>    response body of the n-th call (default: <api>.body)
 #   $MOCK_DIR/<api>.extra       extra response header lines
+#   $MOCK_DIR/<api>.timeout.<n> the n-th call times out (exit 28, no reply)
+#                               after uploading the request; with "connect"
+#                               in it, before sending anything
+#
+# Like curl, `-w '%{stderr}sent=%{size_upload}...'` reports the bytes sent on
+# stderr (the request body's size, or 1000 for a form upload).
 #
 # <api> is claude, gemini or openai by the URL's host; <n> counts calls per
 # api in $MOCK_DIR/<api>.count. Never touches the network.
 log="$MOCK_DIR/argv.log"; printf '%q ' "$@" >>"$log"; echo >>"$log"
-dump=""; url=""; body=""; hdr=""
+dump=""; url=""; body=""; hdr=""; wout=""; form=0
 while (( $# )); do
   case "$1" in
     -D) dump="$2"; shift 2 ;;
     -H) [[ $2 == @* ]] && hdr="${2#@}"; shift 2 ;;
     --data-binary) body="${2#@}"; shift 2 ;;
-    -F|--max-time|--connect-timeout|--proto|--max-filesize) shift 2 ;;
+    -w|--write-out) wout="$2"; shift 2 ;;
+    -F) form=1; shift 2 ;;
+    --max-time|--connect-timeout|--proto|--max-filesize) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -30,6 +38,17 @@ esac
 n=$(cat "$MOCK_DIR/$k.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n >"$MOCK_DIR/$k.count"
 [[ -n $body ]] && cp "$body" "$MOCK_DIR/$k.req.$n.json"
 [[ -n $hdr ]] && cp "$hdr" "$MOCK_DIR/$k.hdr.$n"
+sent=0
+[[ -n $body && -f $body ]] && sent=$(wc -c <"$body")
+(( form )) && sent=1000
+report() { [[ $wout == *'%{size_upload}'* ]] && printf 'sent=%s\n' "$1" >&2; return 0; }
+if [[ -f $MOCK_DIR/$k.timeout.$n ]]; then
+  grep -q connect "$MOCK_DIR/$k.timeout.$n" && sent=0
+  report "$sent"
+  echo "curl: (28) Operation timed out" >&2
+  exit 28
+fi
+report "$sent"
 st=$(cat "$MOCK_DIR/$k.status.$n" 2>/dev/null || cat "$MOCK_DIR/$k.status" 2>/dev/null || echo 200)
 [[ -n $dump ]] || dump=/dev/null
 printf 'HTTP/2 %s\r\ncontent-type: application/json\r\n' "$st" >"$dump"

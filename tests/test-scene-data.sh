@@ -265,21 +265,37 @@ for AWK in "${AWKS[@]}"; do
   SETTINGS[sceneLocation]="39.74,-104.99"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: the README's form, 39.74,-104.99" "39.74 -104.99 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
-  for form in "39.74 -104.99" "+39.74; -104.99" "39.74°N, 104.99°W" "39.74 N 104.99 W" "39.74n,104.99w"; do
+  for form in "39.74 -104.99" "+39.74; -104.99" "39.74°N, 104.99°W" "39.74 N 104.99 W" "39.74n,104.99w" \
+              "39.74º N 104.99º W" "N 39.74 W 104.99" "lat 39.74 lon -104.99" "104.99W 39.74N"; do
     t_eq "$tag scene_parse_coords: $form" "39.74 -104.99" "$(scene_parse_coords "$form")"
   done
   t_eq "$tag scene_parse_coords: the southern and eastern hemispheres" "-33.87 151.21" "$(scene_parse_coords "33.87°S 151.21°E")"
-  for form in "39.7410" "39.74 -104.99 7" "-39.74 N 104.99 W" "95.1, 10" "Englewood, CO" ""; do
+  # Degrees, minutes and seconds, as Wikipedia shows them and as typed.
+  dms='40°26′46″N 79°58′56″W'   # single quotes: ″ is not a quote to the shell
+  t_eq "$tag scene_parse_coords: $dms" "40.44611 -79.98222" "$(scene_parse_coords "$dms")"
+  t_eq "$tag scene_parse_coords: 39°44'21''N 104°59'05''W" "39.73917 -104.98472" "$(scene_parse_coords "39°44'21''N 104°59'05''W")"
+  t_eq "$tag scene_parse_coords: 39°44'N 104°59'W" "39.73333 -104.98333" "$(scene_parse_coords "39°44'N 104°59'W")"
+  for form in "39.7410" "39.74 -104.99 7" "-39.74 N 104.99 W" "95.1, 10" "Englewood, CO" "" "39°61′N 104°W" \
+              "39.74E 104.99E" "N39.74 W104.99 E"; do
     t_not "$tag scene_parse_coords: not coordinates: '$form'" scene_parse_coords "$form"
   done
-  n=$(fetches)
-  SETTINGS[sceneLocation]="39.7410 -104.9903 55"
-  scene_resolve_location
-  t_eq "$tag scene_resolve_location: unreadable coordinates are never sent to the geocoder" "$n" "$(fetches)"
-  t_not "$tag scene_resolve_location: ... nor taken for a place" test "$LOC_SOURCE" = geocode
+  for form in "39.7410 -104.9903 55" '40°26′46″N 79°58′56″X' "lat 39.74"; do
+    n=$(fetches)
+    SETTINGS[sceneLocation]=$form
+    scene_resolve_location
+    t_eq "$tag scene_resolve_location: '$form' (unreadable coordinates) is never sent to the geocoder" "$n" "$(fetches)"
+    t_not "$tag scene_resolve_location: ... nor taken for a place" test "$LOC_SOURCE" = geocode
+  done
   t_ok "$tag scene_coords_like: Sydney's" scene_coords_like "33.87°S 151.21°E"
-  t_not "$tag scene_coords_like: not a place name" scene_coords_like "Sewanee"
-  t_not "$tag scene_coords_like: not a place name with a number" scene_coords_like "Area 51, NV"
+  t_ok "$tag scene_coords_like: two bare numbers" scene_coords_like "39.7410 -104.9903 55"
+  t_ok "$tag scene_coords_like: a degree mark among words" scene_coords_like "Denver 39°44′N"
+  for form in "Sewanee" "Area 51, NV" "80202" "10115" "SW1" "NE1 4ST" "75001 Paris" "L'Aquila" "Long Beach 90802" "Lone Pine"; do
+    t_not "$tag scene_coords_like: a place or a postcode: '$form'" scene_coords_like "$form"
+  done
+  n=$(fetches)
+  SETTINGS[sceneLocation]=80202
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: a postcode is looked up like a place" "$(( n + 1 )) geocode" "$(fetches) $LOC_SOURCE"
   SETTINGS[sceneLocation]="Englewood, CO"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a place name is geocoded" "39.64777 -104.98776 geocode Englewood, Colorado" "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_NAME"

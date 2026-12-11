@@ -46,8 +46,10 @@ window rather than a wallpaper — worth a spare monitor.
   network request. `bing-wallpaper set sceneLocation "Lisbon"` uses a place
   instead (looked up once with Open-Meteo's geocoder and cached; add the region,
   `"Englewood, NJ"`, to tell same-named places apart), and
-  `sceneLocation "39.74,-104.99"` uses coordinates (`39.74 -104.99` and
-  `39.74°N 104.99°W` work too; coordinates are never sent to the geocoder).
+  `sceneLocation "39.74,-104.99"` uses coordinates (`39.74 -104.99`,
+  `39.74°N 104.99°W` and Wikipedia's `39°44′21″N 104°59′05″W` work too;
+  coordinates are never sent to the geocoder, and a postcode is looked up
+  like a place).
 - **The light** comes from the sun's real position, computed on your machine
   from the NOAA solar equations: morning and afternoon light, golden hour, the
   blue hours, night. **The weather** comes from [Open-Meteo](https://open-meteo.com/):
@@ -276,7 +278,7 @@ modified.
 | `lockScreen` | `false` | Add the "Bing" design to Lock Screen Explorer and switch to it (see [Lock screen](#lock-screen)) |
 | `scene` | `true` | The [living scene](#living-scene): relight the wallpaper every hour for the sun and the weather. `false` puts the original picture back |
 | `sceneClock` | `here` | Whose time and weather: `here` (yours) or `scene` (the picture's own place) |
-| `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`), or a place name such as `Lisbon` or `Englewood, NJ` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no double quotes, `$`, backticks, backslashes or control characters. Set it from the terminal; the panel shows it |
+| `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no double quotes, `$`, backticks, backslashes or control characters. Set it from the terminal; the panel shows it |
 | `sceneEngine` | `auto` | `auto`: AI keyframes when an image key is stored, else the local engine. `local`: never call an AI service |
 | `sceneLayer` | `true` | The living layer over the wallpaper: motion, weather effects and caption |
 | `sceneMotion` | `true` | The layer shows the picture itself with a slow drift and long crossfades (opaque). `false`: a transparent overlay of weather and caption only |
@@ -340,9 +342,11 @@ often then. Every hour shows the nearest keyframe graded to the exact height of
 the sun; anything not painted yet is relit locally. A picture the image model
 declines, or a frame the critic sends back twice, stays local for that part of
 the day. A rejected key or a spent quota pauses that provider until tomorrow
-(the panel says why); storing a new key lifts the pause. A request that gets
-no answer at all (you are offline, the service is down) costs nothing and is
-tried again an hour later.
+(the panel says why); storing a new key lifts the pause. A request that never
+reached the provider (you are offline) or that it failed itself (a server
+error) costs nothing and is tried again an hour later. Changing a setting
+while a pass runs (the scene or the AI off, another provider, a lower limit)
+takes effect before its next upload.
 
 **What it costs.** You pay the providers directly, at their prices (these are
 December 2026 list prices; check their pricing pages):
@@ -357,7 +361,9 @@ December 2026 list prices; check their pricing pages):
 - OpenAI: billed per image by OpenAI.
 - `aiDailyLimit` (12 by default) caps image generations per day, retries
   included (every request the provider answered counts, whether or not a
-  frame came of it), so the worst day is known in advance. `sceneEngine=local` switches
+  frame came of it, and so does one it had in full but did not answer in
+  time, since it may still finish and bill it), so the worst day is known in
+  advance. `sceneEngine=local` switches
   all AI off without removing your keys; `aiProvider=off` stops the painting
   but keeps Claude's captions.
 
@@ -377,7 +383,8 @@ What the living scene sends, and to whom:
   picture Bing gives no coordinates for may have the place in its title looked
   up the same way.)
 - **Bing** (`www.bing.com/hp/api/model`): once a day per region, for the
-  picture's headline, story and coordinates.
+  picture's headline, story and coordinates (once an hour while today's
+  entry is missing there; never for a picture older than the week it keeps).
 - **The AI provider you chose**, and only with a key stored: today's picture
   (scaled to at most 2048 pixels) and Bing's caption for it (title, headline,
   story, credit, place) go to Anthropic for the scene bible; the picture and a
@@ -531,7 +538,7 @@ Service.qml ── every 15 min, and when the hour turns ──▶ bin/bing-wall
                                       ├─ ~/.local/state/bing-wallpaper/state.json
                                       │
                                       ├─ the living scene, this hour:
-                                      │  ├─ Bing's homepage model (once a day): headline, story, the picture's coordinates
+                                      │  ├─ Bing's homepage model (once a day, hourly while an entry is missing): headline, story, coordinates
                                       │  ├─ the sun (lib/sun.awk) and the weather (Open-Meteo, about hourly)
                                       │  ├─ this hour's frame: a painted keyframe graded to the hour, else a local relight
                                       │  ├─ omarchy theme bg set <picture>-live-HH-NNNNN.jpg
@@ -571,7 +578,7 @@ For people who like to know before they install:
 
 - **Network:** `www.bing.com` for the daily metadata and the image, plus
   `www.bing.com/hp/api/model` once a day for the picture's story and
-  coordinates, and
+  coordinates (hourly while the picture's entry is missing), and
   `api.github.com/repos/chrisandtre/omarchy-bing-wallpaper/releases/latest` once a
   day for the update notice (only the tag name is used, and only if it is a plain
   `x.y.z`; off with `updateCheck=false`). With the living scene on:

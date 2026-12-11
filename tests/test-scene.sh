@@ -292,10 +292,33 @@ STUB_OK=1 STUB_THEN='setting sceneEngine local' scene_ahead >/dev/null 2>&1
 t_eq "sceneEngine=local set during the pass stops it after the frame in hand" "$(( n + 1 ))" "$(relights)"
 t_eq "... which counts once" 2 "$(images)"
 setting sceneEngine auto
-n=$(relights)
+# The critic sends the first try back, and meanwhile the user turns the AI or
+# the scene off, or lowers the limit: no second upload, and no critic call
+# with the scene off.
+picdir="$STATE_DIR/scene/20261210-en-US-TestPicture"
+echo '{}' >"$picdir/bible.json"
+CRITIC_LOG="$T/critic-calls"
+saved_ai=$(declare -f ai_prompt ai_critic)
+ai_prompt() { echo "repaint" >"$8"; }
+ai_critic() { echo x >>"$CRITIC_LOG"; echo "Keep the towers"; [[ -n ${CRITIC_THEN:-} ]] && eval "$CRITIC_THEN"; return 1; }
+ai_set_key anthropic <<<"sk-ant-api03-TESTKEYabcdefghijkl" 2>/dev/null
+for change in "aiProvider off" "scene false" "aiDailyLimit $(( $(images) + 1 ))" "sceneEngine local"; do
+  n=$(relights)
+  STUB_OK=1 CRITIC_THEN="setting $change" scene_ahead >/dev/null 2>&1
+  t_eq "set ${change% *} while the critic judges: no second upload" "$(( n + 1 ))" "$(relights)"
+  setting aiProvider auto; setting scene true; setting aiDailyLimit 12; setting sceneEngine auto
+done
+n=$(relights); c=$(wc -l <"$CRITIC_LOG")
+STUB_OK=1 STUB_THEN='setting scene false' scene_ahead >/dev/null 2>&1
+t_eq "set scene false while a frame is painted: no critic, no second upload" "$(( n + 1 )) $c" "$(relights) $(wc -l <"$CRITIC_LOG")"
+setting scene true
+scene_sync --at "$NOW" >/dev/null 2>&1
+rm -f "$picdir/bible.json" "$CONFIG_HOME/bing-wallpaper/keys/anthropic"
+eval "$saved_ai"
+n=$(relights) i=$(images)
 STUB_OK=1 scene_ahead >/dev/null 2>&1
 t_ok "the pass paints the rest of the day" test "$(relights)" -gt "$n"
-t_eq "... one count each" "$(( 2 + $(relights) - n ))" "$(images)"
+t_eq "... one count each" "$(( i + $(relights) - n ))" "$(images)"
 scene_sync --at "$NOW"
 t_eq "with every frame painted, no AI pass is asked for" false "$(scene .wantsAhead)"
 t_ok "... and no AI scratch directory is left behind" bash -c "! compgen -G '$XDG_RUNTIME_DIR/bing-ai.*' >/dev/null"
@@ -338,18 +361,41 @@ t_eq "scene_bing_model: no map link, no coordinates" "|" "$("$JQ" -r '"\(.lat)|\
 t_eq "scene_sync filled today's story from Bing" "20261210-en-US-TestPicture|Breath of the wild|53.238113" \
   "$(state_get storyFor)|$(state_get headline)|$(state_get lat)"
 # A new picture Bing's homepage does not know yet: the old story must go.
-pic2="$BACKGROUNDS_DIR/2026-12-01-Other-en-US.jpg"
+pic2="$BACKGROUNDS_DIR/2026-12-11-Other-en-US.jpg"
 cp "$pic" "$pic2"
-write_state image="$pic2" imageId=20261201-en-US-Other
+write_state image="$pic2" imageId=20261211-en-US-Other
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "a picture without a story clears the last one's" "|||" \
   "$(state_get headline)|$(state_get lat)|$(state_get lon)|$(state_get mapPlace)"
 t_eq "... and asks again later (no storyFor yet)" "" "$(state_get storyFor)"
+# The scene bible is written once: it waits for the story, for a while.
+ai_set_key anthropic <<<"sk-ant-api03-TESTKEYabcdefghijkl" 2>/dev/null
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "... and the scene bible waits for it" false "$(scene .wantsAhead)"
+write_state storyClearedAt="$(( NOW - 10800 ))"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "... but not past three hours" true "$(scene .wantsAhead)"
+rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic"
+# A picture older than Bing's homepage week will never get one: settled.
+pic3="$BACKGROUNDS_DIR/2026-12-01-Old-en-US.jpg"
+cp "$pic" "$pic3"
+n=$(grep -c 'hp/api/model' "$T/fetches")
+write_state image="$pic3" imageId=20261201-en-US-Old
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "a picture older than Bing's week is settled without a story" "20261201-en-US-Old|" \
+  "$(state_get storyFor)|$(state_get headline)"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "... and not asked about again" "$n" "$(grep -c 'hp/api/model' "$T/fetches")"
 # The scene switched on after a picture arrived: the story still comes.
 write_state image="$pic" imageId=20261210-en-US-TestPicture
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "... and the next picture with a story gets its own" "20261210-en-US-TestPicture|Cheshire, England" \
   "$(state_get storyFor)|$(state_get mapPlace)"
+# `bing-wallpaper day` does not borrow the last picture's story either.
+write_state storyFor="" storyCleared="" headline="Last picture's" lat=1 lon=1 mapPlace="Elsewhere"
+scene_day_sheet "$T/today.jpg" "" >/dev/null 2>&1
+t_eq "scene_day_sheet fetches the picture's own story first" "Breath of the wild|Cheshire, England" \
+  "$(state_get headline)|$(state_get mapPlace)"
 
 # ------------------------------------------------------------- the day
 

@@ -34,10 +34,12 @@ AI_KEY_MAX_BYTES=1024
 # Set by ai_http: HTTP status and, for failures, a short reason.
 AI_HTTP=0
 AI_ERROR=""
-# Set by ai_http, cleared by its callers: 1 once a provider has given a real
-# answer (a reply, a refusal, a reply too big to keep), as opposed to no
-# connection, a timeout or a server error. Only an answer counts against the
-# day's image budget; the rest is a passing failure, tried again later.
+# Set by ai_http, cleared by its callers: 1 once a request may have cost
+# something -- the provider answered (a reply, a refusal, a reply too big to
+# keep), or it had the whole request and no reply came in time (it may still
+# finish and bill it) -- as opposed to no connection or a server error. Only
+# those count against the day's image budget; the rest is a passing failure,
+# tried again later.
 AI_ANSWERED=0
 # Set by ai_relight on failure: blocked (safety), auth, quota, error.
 AI_FAIL_KIND=""
@@ -117,14 +119,16 @@ ai_header_file() {
 
 # One HTTPS POST with a capped response.
 #   ai_http URL HEADERFILE OUT MAX TIMEOUT curl-body-args...
-# Sets AI_HTTP (0 when the connection itself failed). The body is whatever the
-# server sent, up to MAX bytes; a longer one is discarded. Retries 408, 409,
-# 429 (unless it says the spend or quota limit is reached), 5xx and 529 twice,
-# honouring retry-after up to 20 s, inside the caller's overall deadline.
+# Sets AI_HTTP (0 when no reply came). The body is whatever the server sent,
+# up to MAX bytes; a longer one is discarded. Retries a failed connection,
+# 408, 409, 429 (unless it says the spend or quota limit is reached), 5xx and
+# 529 twice, honouring retry-after up to 20 s, inside the caller's overall
+# deadline. A request that went out and got no reply in time is not sent
+# again: the provider may still be working on it.
 ai_http() {
   local url="$1" hdrfile="$2" out="$3" max="$4" timeout="$5"
   shift 5
-  local attempt=0 wait size dump code left
+  local attempt=0 wait size dump code left sent
   dump="$out.headers"
   while :; do
     attempt=$(( attempt + 1 ))
@@ -135,10 +139,18 @@ ai_http() {
     if (( left < 15 )); then AI_ERROR="out of time for this pass"; return 1; fi
     (( timeout > left )) && timeout=$left
     "$CURL" -sS --proto '=https' --max-time "$timeout" --connect-timeout 15 \
-      -H @"$hdrfile" -D "$dump" "$@" "$url" 2>/dev/null | "$HEAD" -c "$(( max + 1 ))" >"$out"
+      -H @"$hdrfile" -D "$dump" -w '%{stderr}sent=%{size_upload}\n' "$@" "$url" 2>"$out.err" |
+      "$HEAD" -c "$(( max + 1 ))" >"$out"
     code=$("$AWK" '/^HTTP\// { c = $2 } END { print c + 0 }' "$dump" 2>/dev/null)
+    sent=$("$AWK" -F= '$1 == "sent" { v = $2 } END { print int(v + 0) }' "$out.err" 2>/dev/null)
+    rm -f "$out.err"
     AI_HTTP=${code:-0}
     case "$AI_HTTP" in 0|408|429|5??) ;; *) AI_ANSWERED=1 ;; esac
+    if (( AI_HTTP == 0 && ${sent:-0} > 0 )); then
+      AI_ANSWERED=1; AI_ERROR="no reply in time"
+      rm -f "$dump"
+      return 1
+    fi
     size=$("$STAT" -c %s "$out" 2>/dev/null || echo 0)
     if (( size > max )); then
       : >"$out"; AI_ERROR="response larger than $max bytes"; AI_HTTP=0
