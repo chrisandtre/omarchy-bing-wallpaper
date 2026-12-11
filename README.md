@@ -371,9 +371,10 @@ default), 12 or 24, or up to 48 from a terminal.
   tries a day at a scene bible, so its requests stay within the same number
   plus two.
 - Every request takes its share of today's allowance before it is sent, and
-  gets it back only if it never reached the provider (you were offline, or the
-  upload was cut off). One sent in full but not answered in time keeps its
-  share, since the provider may still finish and bill it.
+  gets it back only when the request cost nothing: you were offline, the
+  upload was cut off, or the provider was busy or failed itself (a rate limit
+  or a server error, after retries). One sent in full but not answered in time
+  keeps its share, since the provider may still finish and bill it.
 - At the limit, painting stops for the day: the hours not painted yet are
   relit on this computer, and the paintings already made keep being used. A
   painting already on its way is finished and kept. The allowance starts again

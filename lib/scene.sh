@@ -339,8 +339,10 @@ scene_restore_background() {
 # critic sends back included; Claude stays within the same number plus two (a
 # check per painting, two tries a day at a scene bible); 0 sends nothing to
 # any AI service. Every request takes its share before it is sent, under a
-# lock, and gets it back only when it provably never reached the provider
-# (AI_SPENT=0). The day is this computer's: counts start again at midnight.
+# lock, and gets it back only when the request cost nothing (AI_SPENT=0:
+# offline, the upload was cut off, or the provider was busy or failed itself,
+# after retries). The day is this computer's own: counts start again at its
+# midnight, whatever TZ the caller has (Exec.qml passes none).
 #
 # ai-usage.json: {date, images, claude, bible, paused-<p>, retry-<p>, lastError}
 # ("claude" includes the bible tries). Every write goes through
@@ -349,7 +351,7 @@ SCENE_USAGE_LOCK="$SCENE_DIR/ai-usage.lock"
 SCENE_USAGE_LOCK_WAIT=10
 SCENE_AI_BIBLE_TRIES=2
 
-scene_ai_today() { date -d "@$(now_epoch)" +%F; }
+scene_ai_today() { ( unset TZ; date -d "@$(now_epoch)" +%F ); }
 scene_ai_on() { (( ${SETTINGS[aiDailyLimit]:-0} > 0 )); }
 
 # Today's caps as JSON: {"images":L,"claude":L+2,"bible":2}, all 0 when off.
@@ -375,7 +377,7 @@ scene_ai_usage() {
     | if type != "object" or any(.images, .claude, .bible; . != null and type != "number") then error("unreadable")
       elif .date == $d or .date == $next then .
       else {date: $d, images: 0, claude: 0, bible: 0} end' "$SCENE_USAGE" 2>/dev/null && return 0
-  if [[ $(date -r "$SCENE_USAGE" +%F 2>/dev/null) < "$today" ]]; then
+  if [[ $( unset TZ; date -r "$SCENE_USAGE" +%F 2>/dev/null ) < "$today" ]]; then
     printf '{"date":"%s","images":0,"claude":0,"bible":0}\n' "$today"
     return 0
   fi
@@ -422,8 +424,8 @@ scene_ai_take() {
   SCENE_AI_TAKEN=$(scene_ai_today)
 }
 
-# Give back what scene_ai_take took, for a request that never reached the
-# provider (AI_SPENT=0); not across midnight, when the day has started again.
+# Give back what scene_ai_take took, for a request that cost nothing
+# (AI_SPENT=0); not across midnight, when the day has started again.
 scene_ai_give_back() {
   [[ ${SCENE_AI_TAKEN:-} == "$(scene_ai_today)" ]] || return 0
   # shellcheck disable=SC2016  # jq's own $variables
@@ -530,8 +532,8 @@ scene_make_keyframe() {
     scene_ai_take images || break
     log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
     if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
-      # A request that never reached the provider gives its share back (see
-      # AI_SPENT); one that may have cost something keeps it.
+      # A request that cost nothing gives its share back (see AI_SPENT); one
+      # that may have cost something keeps it.
       (( AI_SPENT )) || scene_ai_give_back images
       case "$AI_FAIL_KIND" in
         blocked) : >"$PIC_DIR/key-$anchor-$class.failed"; scene_ai_note lastError "$AI_ERROR" ;;
@@ -709,7 +711,8 @@ scene_ai_state() {
 
 # Estimates from scene_ai_state's JSON, in cents, or null when a price that
 # applies is missing (no partial sums). Model.js computes the same.
-#   day($n): $n paintings, a check for each (critic on) and one bible try
+#   day($n): $n paintings, a check for each (critic on) and the bible tries
+#            (one, or as many as were made today, so never below spent)
 #   spent: today's use so far
 # shellcheck disable=SC2016  # jq's own $variables
 SCENE_AI_CENTS_JQ='
@@ -718,7 +721,7 @@ SCENE_AI_CENTS_JQ='
   def day($n): .estimate as $e | if $n == 0 then 0 else
     [ (if .painter != "" then times($n; $e.paintingCents) else 0 end),
       (if .painter != "" and .critic then times($n; $e.checkCents) else 0 end),
-      (if .keys.anthropic then times(1; $e.bibleCents) else 0 end) ] | total end;
+      (if .keys.anthropic then times([.bibleToday // 0, 1] | max; $e.bibleCents) else 0 end) ] | total end;
   def spent: .estimate as $e |
     [ times(.imagesToday; $e.paintingCents),
       times(([.claudeToday - .bibleToday, 0] | max); $e.checkCents),
@@ -758,10 +761,19 @@ scene_ai_status() {
   "$JQ" -r '"Today: \(.imagesToday) of \(.limit) paintings, \(.claudeToday) of \(.claudeLimit) Claude requests (counts start again at midnight on this computer)"' <<<"$state"
   paused=$("$JQ" -r '.paused' <<<"$state")
   [[ -n $paused ]] && printf 'Paused until tomorrow: %s\n' "$paused"
-  if [[ $("$JQ" -r '.painter != "" or .keys.anthropic' <<<"$state") != true ]]; then
-    echo "Nothing is sent until a key is stored: bing-wallpaper ai-key gemini (the README says what it costs)"
-    return 0
-  fi
+  # The panel's order (Model.aiBudgetLine): money only while something paints.
+  case $("$JQ" -r 'if .painter != "" then "paint" elif .keys.gemini or .keys.openai then "off"
+                    elif .keys.anthropic then "claude" else "none" end' <<<"$state") in
+    none)
+      echo "Nothing is sent until a key is stored: bing-wallpaper ai-key gemini (the README says what it costs)"
+      return 0 ;;
+    off)
+      echo "AI provider is None, so nothing is painted (bing-wallpaper set aiProvider auto, or the Bing panel)"
+      return 0 ;;
+    claude)
+      echo "Claude writes the captions; for paintings, store an image key: bing-wallpaper ai-key gemini"
+      return 0 ;;
+  esac
   spent=$("$JQ" -r "$SCENE_AI_CENTS_JQ spent // empty" <<<"$state")
   day=$(scene_ai_day_cents "$n" "$state")
   if [[ $spent =~ ^[0-9]+$ && $day =~ ^[0-9]+$ ]]; then
@@ -956,7 +968,7 @@ scene_ahead() {
     log "bing-wallpaper: asking Claude for the scene bible"
     if ! ai_bible "$PIC_IMAGE" "$PIC_DIR/bible.json" "${SETTINGS[aiClaudeModel]}" "$PIC_TITLE" "$PIC_HEADLINE" \
          "$PIC_DESC" "$PIC_COPYRIGHT" "$PIC_PLACE" "$(scene_shot)"; then
-      # A request that never reached Anthropic gives its share back.
+      # A request that cost nothing gives its share back.
       (( AI_SPENT )) || scene_ai_give_back claude bible
       # A real answer that was no use is final for this picture; no answer
       # (offline, a server error, no reply in time) is tried again in an hour.

@@ -52,7 +52,8 @@ All notable changes to this project are documented here. The format follows
   default), 12 or 24 paintings, or up to 48 with
   `bing-wallpaper set aiDailyLimit N`. Every request takes its share before it
   is sent (a retry the critic asks for counts as a painting) and gets it back
-  only if it never reached the provider. Claude stays within the same number
+  only when the request cost nothing (offline, an upload cut off, or a rate
+  limit or server error after retries). Claude stays within the same number
   plus two: a check per painting and two tries a day at a scene bible. At the
   limit the rest of the day is relit locally, and the count starts again at
   midnight on your computer. Off (`0`, or `off`) sends nothing to any AI

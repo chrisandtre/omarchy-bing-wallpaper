@@ -517,7 +517,8 @@ function aiTotal(parts) {
   return sum
 }
 
-// A whole day at n paintings: each painted, checked (critic on) and one bible.
+// A whole day at n paintings: each painted, checked (critic on), and the bible
+// tries (one, or as many as were made today, so never below what is spent).
 function aiDayCents(ai, n) {
   var a = sceneObject(ai)
   var e = sceneObject(a.estimate)
@@ -528,7 +529,7 @@ function aiDayCents(ai, n) {
   return aiTotal([
     painter ? aiTimes(count, aiPrice(e.paintingCents)) : 0,
     painter && a.critic === true ? aiTimes(count, aiPrice(e.checkCents)) : 0,
-    keys.anthropic === true ? aiTimes(1, aiPrice(e.bibleCents)) : 0
+    keys.anthropic === true ? aiTimes(Math.max(sceneCount(a.bibleToday), 1), aiPrice(e.bibleCents)) : 0
   ])
 }
 

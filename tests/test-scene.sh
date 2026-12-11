@@ -43,7 +43,7 @@ NOW=1796955900   # 2026-12-11 02:25 UTC, inside the forecast fixture
 now_epoch() { echo "$NOW"; }
 now_iso() { date -u -d "@$NOW" -Iseconds; }
 # Notifications, as notify sends them.
-omarchy-notification-send() { printf '%s\n' "$1" >>"$T/notices"; }
+omarchy-notification-send() { printf '%s|%s\n' "$1" "$2" >>"$T/notices"; }
 notices() { if [[ -f $T/notices ]]; then wc -l <"$T/notices" | tr -d ' '; else echo 0; fi; }
 fetch_bounded() {
   local src=""
@@ -109,7 +109,15 @@ t_ok "scene.json sun, layer and ai have every field" "$JQ" -e '
          has("unreadable") and has("imageModel") and has("claudeModel") and has("lastError") and has("paused") and
          (.estimate | has("asOf") and has("paintingCents") and has("checkCents") and has("bibleCents") and has("unpriced")) and
          (has("engine") | not))' "$SCENE_FILE"
-t_eq "the first frame put up says so once, and names the switch" "1|Bing: your wallpaper now follows the day" "$(notices)|$(head -1 "$T/notices")"
+t_ok "scene.json ai fields have the types the panel reads" "$JQ" -e '.ai |
+  ([.on, .critic, .unreadable, .keys.anthropic, .keys.gemini, .keys.openai] | all(type == "boolean")) and
+  ([.imagesToday, .claudeToday, .bibleToday, .limit, .claudeLimit] | all(type == "number")) and
+  ([.provider, .setting, .painter, .imageModel, .claudeModel, .lastError, .paused, .estimate.asOf, .estimate.unpriced] | all(type == "string")) and
+  ([.estimate.paintingCents, .estimate.checkCents, .estimate.bibleCents] | all(type == "number" or type == "null"))' "$SCENE_FILE"
+t_eq "the first frame put up says so once" "1" "$(notices)"
+t_match "... with a title that says what changed" "^Bing: your wallpaper now follows the day\|" "$(head -1 "$T/notices")"
+t_match "... and names the switch in the panel" "switch off Living scene in the Bing panel" "$(head -1 "$T/notices")"
+t_match "... and the command" "bing-wallpaper set scene false" "$(head -1 "$T/notices")"
 t_ok "... and remembers it said so" test -n "$(state_get sceneIntroduced)"
 frame=$(scene .frame)
 live=$(scene .background)
@@ -188,6 +196,12 @@ t_ok "scene_sync with your own wallpaper on" scene_sync --at "$(( NOW + 7200 ))"
 t_eq "... leaves it alone" "$T/mine.jpg" "$(readlink -f "$CURRENT")"
 t_eq "... without calling omarchy-theme-bg-set" "$n" "$(bg_sets)"
 t_eq "... and tells the layer to stay hidden (background empty)" "" "$(scene .background)"
+# Nothing was put up, so nothing is said, and it is still to be said later.
+introduced=$(state_get sceneIntroduced) n=$(notices)
+write_state sceneIntroduced=""
+scene_sync --at "$(( NOW + 7200 ))" >/dev/null 2>&1
+t_eq "... with no notice, as nothing of the scene is shown" "$n|" "$(notices)|$(state_get sceneIntroduced)"
+write_state sceneIntroduced="$introduced"
 
 # An older Bing picture you went back to (omarchy theme bg next) is yours too.
 old_pic="$BACKGROUNDS_DIR/2026-12-09-OlderPicture-en-US.jpg"
@@ -256,6 +270,7 @@ bibles() { if [[ -f $BIBLE_CALLS ]]; then wc -l <"$BIBLE_CALLS" | tr -d ' '; els
 # STUB_SPENT=1 with it, one sent in full that got no reply in time.
 ai_bible() {
   printf '%s\n' "$8" >>"$BIBLE_CALLS"; printf '%s\n' "${@:3}" >>"$BIBLE_ARGS"
+  echo "$(claude_used) $(bible_used)" >>"$T/bible-at-call"
   AI_ERROR="stub" AI_ANSWERED=${STUB_ANSWERED:-1} AI_SPENT=${STUB_SPENT:-${STUB_ANSWERED:-1}}
   return 1
 }
@@ -268,9 +283,10 @@ rm -f "$BIBLE_CALLS"
 scene_ahead >/dev/null 2>&1
 t_ok "AI paintings a day Off: the AI pass never calls Claude (no upload to Anthropic)" test ! -s "$BIBLE_CALLS"
 setting aiDailyLimit 12
-rm -f "$BIBLE_CALLS" "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
+rm -f "$BIBLE_CALLS" "$T/bible-at-call" "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
 scene_ahead >/dev/null 2>&1
 t_eq "with AI on, the AI pass asks Claude for the bible once" 1 "$(wc -l <"$BIBLE_CALLS" 2>/dev/null | tr -d ' ')"
+t_eq "... after taking its share of Claude requests and bible tries" "1 1" "$(head -1 "$T/bible-at-call")"
 t_eq "... with the picture's place" "Cheshire, England" "$(head -1 "$BIBLE_CALLS")"
 t_eq "... which took its share of today's Claude requests and bible tries" "1 1" "$(claude_used) $(bible_used)"
 t_ok "... and a failure is remembered, not retried every tick" test -e "$STATE_DIR/scene/20261210-en-US-TestPicture/bible.failed"
@@ -341,9 +357,11 @@ STUB_ANSWERED=0 STUB_SPENT=1 scene_ahead >/dev/null 2>&1
 t_eq "one sent in full with no reply in time counts too (the provider may bill it)" 2 "$(images)"
 t_eq "... and the provider is left alone for an hour" "" "$(scene_ai_provider)"
 unwait gemini
-# The scene's AI turned off while the pass paints: nothing more is sent.
+# The scene's AI turned off while the pass paints: nothing more is sent. The
+# panel changes settings from another process, so this does too: the pass
+# sees only what it reads back from shell.json.
 n=$(relights)
-STUB_OK=1 STUB_THEN='setting aiDailyLimit 0' scene_ahead >/dev/null 2>&1
+STUB_OK=1 STUB_THEN='( setting aiDailyLimit 0 )' scene_ahead >/dev/null 2>&1
 t_eq "AI paintings a day set to Off during the pass stops it after the frame in hand" "$(( n + 1 ))" "$(relights)"
 t_eq "... which counts once" 3 "$(images)"
 setting aiDailyLimit 12
@@ -358,7 +376,7 @@ ai_prompt() { echo "repaint" >"$8"; }
 # The critic stub sends every painting back (CRITIC_RC=1) unless told
 # otherwise; CRITIC_SPENT=0 plays a check that never reached Anthropic.
 ai_critic() {
-  echo x >>"$CRITIC_LOG"; AI_SPENT=${CRITIC_SPENT:-1}; echo "Keep the towers"
+  echo x >>"$CRITIC_LOG"; claude_used >>"$T/claude-at-call"; AI_SPENT=${CRITIC_SPENT:-1}; echo "Keep the towers"
   [[ -n ${CRITIC_THEN:-} ]] && eval "$CRITIC_THEN"
   return "${CRITIC_RC:-1}"
 }
@@ -367,12 +385,12 @@ stubs_ai=$(declare -f ai_prompt ai_critic)
 ai_set_key anthropic <<<"sk-ant-api03-TESTKEYabcdefghijkl" 2>/dev/null
 for change in "aiProvider off" "scene false" "aiDailyLimit $(( $(images) + 1 ))" "aiDailyLimit 0"; do
   n=$(relights)
-  STUB_OK=1 CRITIC_THEN="setting $change" scene_ahead >/dev/null 2>&1
+  STUB_OK=1 CRITIC_THEN="( setting $change )" scene_ahead >/dev/null 2>&1
   t_eq "set $change while the critic judges: no second upload" "$(( n + 1 ))" "$(relights)"
   setting aiProvider auto; setting scene true; setting aiDailyLimit 12
 done
 n=$(relights); c=$(critics)
-STUB_OK=1 STUB_THEN='setting scene false' scene_ahead >/dev/null 2>&1
+STUB_OK=1 STUB_THEN='( setting scene false )' scene_ahead >/dev/null 2>&1
 t_eq "set scene false while a frame is painted: no critic, no second upload" "$(( n + 1 )) $c" "$(relights) $(critics)"
 setting scene true
 scene_sync --at "$NOW" >/dev/null 2>&1
@@ -394,14 +412,14 @@ ai_set_key anthropic <<<"sk-ant-api03-TESTKEYabcdefghijkl" 2>/dev/null
 # Today's use cleared and every keyframe to paint again, with a bible.
 fresh() {
   usage_reset
-  rm -f "$picdir"/key-* "$RELIGHT_LOG" "$CRITIC_LOG" "$BIBLE_CALLS" "$T/images-at-call"
+  rm -f "$picdir"/key-* "$RELIGHT_LOG" "$CRITIC_LOG" "$BIBLE_CALLS" "$T/images-at-call" "$T/claude-at-call"
   echo '{}' >"$picdir/bible.json"
 }
 
 # Every request takes its share before it is sent, and keeps it unless it
 # provably never reached the provider.
 fresh; setting aiDailyLimit 12
-STUB_OK=1 STUB_THEN='setting aiDailyLimit 0' scene_ahead >/dev/null 2>&1
+STUB_OK=1 STUB_THEN='( setting aiDailyLimit 0 )' scene_ahead >/dev/null 2>&1
 t_eq "set aiDailyLimit 0 while a frame is painted: no check, no second upload" "1 0" "$(relights) $(critics)"
 fresh; setting aiDailyLimit 12
 # A pass in a subshell needs the AI pass's lock, which this shell holds.
@@ -410,7 +428,8 @@ exec 6>&-
 t_eq "a pass killed while a painting is on its way keeps its share" "1 1" "$(relights) $(images)"
 fresh; setting aiDailyLimit 1
 CRITIC_SPENT=0 CRITIC_RC=2 STUB_OK=1 scene_ahead >/dev/null 2>&1
-t_eq "a check that never reached Anthropic gives its share back (the frame stands)" "1 1 0 1" \
+t_eq "a check takes its share of Claude requests before it is sent" 1 "$(head -1 "$T/claude-at-call")"
+t_eq "... and one that cost nothing gives it back (the frame stands)" "1 1 0 1" \
   "$(relights) $(critics) $(claude_used) $(cd "$picdir" && ls key-*.jpg | wc -l | tr -d ' ')"
 
 # Fails closed: a share that cannot be taken sends nothing.
@@ -468,6 +487,9 @@ t_eq "Off with all three keys stored: no AI pass wanted" "false|false" "$(scene 
 STUB_OK=1 scene_ahead >/dev/null 2>&1
 t_eq "... and the pass sends nothing to any AI service" "0 0 0" "$(relights) $(bibles) $(critics)"
 setting scene false; setting aiDailyLimit 12
+# A forecast that is due, so a request would be made if the scene were on.
+touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
+rm -f "$SCENE_CACHE/weather.attempt"
 n=$(wc -l <"$T/fetches")
 scene_sync --at "$NOW" >/dev/null 2>&1
 STUB_OK=1 scene_ahead >/dev/null 2>&1
@@ -484,13 +506,18 @@ t_eq "at the cap, no painting" "" "$(scene_ai_provider)"
 t_eq "... until midnight" gemini "$(NOW=$(( NOW + 86400 )) scene_ai_provider)"
 printf '{"date":"%s","images":5,"claude":0,"bible":0}' "$(NOW=$(( NOW + 86400 )) scene_ai_today)" >"$SCENE_USAGE"
 t_eq "a record dated tomorrow (the clock was set back) still counts" 5 "$(images)"
+# The panel runs the script with no TZ, a terminal may have one: both must
+# agree on which day it is, or ai-key from a terminal could clear the count.
+t_eq "TZ in the environment does not move the AI day" \
+  "$(NOW=$(( NOW + 43200 )) scene_ai_today)" "$(NOW=$(( NOW + 43200 )) TZ=Pacific/Kiritimati scene_ai_today)"
 usage_reset
 
-# A new key lifts the day's pause and keeps the count.
+# A new key lifts the day's pause and keeps the count: the real command.
+eval "$(sed -n '/^cmd_ai_key() {/,/^}/p' "$SCRIPT")"
+need() { :; }
 scene_ai_update '.["paused-gemini"] = "the gemini key was rejected" | .images = 2'
-# shellcheck disable=SC2016  # jq's own $variables
-scene_ai_update 'del(.["paused-" + $p], .["retry-" + $p])' --arg p gemini
-t_eq "the unpause lifts the pause and keeps today's count" "|2" "$(scene_ai_usage | "$JQ" -r '"\(.["paused-gemini"] // "")|\(.images)"')"
+cmd_ai_key gemini <<<"AIzaSyTESTKEYabcdefghijklmnop" 2>/dev/null
+t_eq "ai-key gemini lifts the pause and keeps today's count" "|2" "$(scene_ai_usage | "$JQ" -r '"\(.["paused-gemini"] // "")|\(.images)"')"
 
 # The estimate: a model with no price gets none, and the limit still paints.
 setting aiModel gemini-future-9
@@ -511,6 +538,14 @@ t_match "... at 2K for a smaller picture" 'about \$0\.39 so far, about \$0\.84 i
 t_eq "... with the scene off" "The living scene is off, so no AI is used (bing-wallpaper set scene true)" "$(SETTINGS[scene]=false; scene_ai_status)"
 t_match "... with the AI off" "^AI paintings a day: off, so nothing is sent" "$(SETTINGS[aiDailyLimit]=0; scene_ai_status)"
 t_match "... with an unpriced model" "Estimated cost: none for gemini-future-9; the limit still applies" "$(SETTINGS[aiModel]=gemini-future-9; scene_ai_status)"
+t_match "... with AI provider None, as the panel says it" "AI provider is None, so nothing is painted \(bing-wallpaper set aiProvider auto" \
+  "$(SETTINGS[aiProvider]=off; scene_ai_status)"
+t_match "... with only a Claude key" "Claude writes the captions; for paintings, store an image key" \
+  "$(ai_has_key() { [[ $1 == anthropic ]]; }; scene_ai_status)"
+t_match "... with no key" "Nothing is sent until a key is stored" "$(ai_has_key() { return 1; }; scene_ai_status)"
+printf '{"date":"%s","images":3,"claude":5,"bible":2}' "$(scene_ai_today)" >"$SCENE_USAGE"
+t_match "... with both bible tries made, the day is never below what is spent" \
+  'about \$0\.69 so far, about \$1\.44 if all 8 are used' "$(PIC_DIR="$T/nowhere" scene_ai_status)"
 t_match "storing a key says what it may use" 'paint up to 8 pictures a day with gemini \(about \$0\.88 a day' "$(PIC_DIR="$T/nowhere" scene_ai_consent gemini)"
 t_match "... and for Claude, within the same allowance" "at most 10 Claude requests a day at 8 paintings" "$(scene_ai_consent anthropic)"
 t_match "... and that nothing is sent while Off" "^AI paintings a day is Off" "$(SETTINGS[aiDailyLimit]=0; scene_ai_consent gemini)"

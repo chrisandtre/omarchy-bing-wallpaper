@@ -376,7 +376,7 @@ ai_claude_call() {
 ai_bible() {
   local image="$1" out="$2" model="$3" title="$4" headline="$5" desc="$6" copyright="$7" place="$8" shot="$9"
   local t rc=1
-  AI_ANSWERED=0 AI_SPENT=0 AI_ERROR=""
+  AI_ANSWERED=0 AI_SPENT=0 AI_ERROR="" AI_HTTP=0
   ai_has_key anthropic || return 2
   ai_tmpdir || return 1
   t=$AI_TMP
@@ -433,7 +433,7 @@ ai_clean_bible() {
 #   ai_critic ORIGINAL CANDIDATE MODEL BIBLE ANCHOR CLASS
 ai_critic() {
   local orig="$1" cand="$2" model="$3" bible="$4" anchor="$5" class="$6" t verdict rc=2
-  AI_ANSWERED=0 AI_SPENT=0 AI_ERROR=""
+  AI_ANSWERED=0 AI_SPENT=0 AI_ERROR="" AI_HTTP=0
   ai_has_key anthropic || return 2
   ai_tmpdir || return 2
   t=$AI_TMP
@@ -571,7 +571,7 @@ ai_openai() {
 # On failure AI_FAIL_KIND says why: blocked, auth, quota or error.
 ai_relight() {
   local provider="$1" model="$2" image="$3" prompt="$4" out="$5" width="${6:-3840}" t rc=1 size
-  AI_FAIL_KIND=""; AI_ERROR=""
+  AI_FAIL_KIND=""; AI_ERROR=""; AI_HTTP=0
   # shellcheck disable=SC2034  # read by lib/scene.sh
   AI_ANSWERED=0 AI_SPENT=0
   ai_has_key "$provider" || { AI_FAIL_KIND=auth; return 1; }

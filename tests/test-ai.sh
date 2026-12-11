@@ -185,6 +185,13 @@ cp "$MOCK_DIR/gemini.body.1" "$MOCK_DIR/gemini.body.22"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
 t_eq "... while a real reply through it is an answer" "0 200 1 1" "$rc $AI_HTTP $AI_SPENT $AI_ANSWERED"
 rm -f "$MOCK_DIR/gemini.proxy"
+# A status left from an earlier request (the critic's 401, say) is not this
+# one's: a painting that failed here, before any request, is a passing error.
+n=$(cat "$MOCK_DIR/gemini.count")
+AI_HTTP=401
+ai_relight gemini m "$T/no-such-picture.jpg" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "an earlier request's 401 does not make a local failure an auth pause" "1 error 0 $n" \
+  "$rc $AI_FAIL_KIND $AI_HTTP $(cat "$MOCK_DIR/gemini.count")"
 t_ok "ai_http asks curl for the bytes it sent" grep -qF "size_upload" "$MOCK_DIR/argv.log"
 t_ok "... and for the provider's status" grep -qF "response_code" "$MOCK_DIR/argv.log"
 printf 'abcdef' >"$T/six"

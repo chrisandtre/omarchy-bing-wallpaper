@@ -30,6 +30,8 @@ t_eq "aiLimit: 'off' and 'OFF' are 0, as is 0" "[0,0,0]" "$(m '[M.aiLimit("off")
 t_eq "aiLimit: 48 is the most" "[48,48]" "$(m '[M.aiLimit(48), M.aiLimit("48")]')"
 t_eq "aiLimit: anything else is the default 8, not Off" "[8,8,8,8,8,8,8,8]" \
   "$(m '[M.aiLimit("49"), M.aiLimit("abc"), M.aiLimit(-1), M.aiLimit(8.5), M.aiLimit("008"), M.aiLimit(true), M.aiLimit(null), M.aiLimit(" 8")]')"
+t_eq "aiLimit: a JSON 4.0, -0 or 1e1 is the number it says, as load_settings reads it" "[4,0,10]" \
+  "$(m '[M.aiLimit(JSON.parse("4.0")), M.aiLimit(JSON.parse("-0")), M.aiLimit(JSON.parse("1e1"))]')"
 t_eq "the default is the script's" "$(sed -n 's/^  \[aiDailyLimit\]="\([0-9]*\)"$/\1/p' "$ROOT/bin/bing-wallpaper")" "$(m 'M.AI_LIMIT_DEFAULT')"
 
 # A day as `ai-key status` shows it: 3 paintings, 4 Claude requests (one a
@@ -42,6 +44,8 @@ t_eq "aiDayCents: Off costs nothing" 0 "$(m "M.aiDayCents($AI, 0)")"
 t_eq "aiDayCents: a missing price gives no figure, not a part of one" null \
   "$(m "M.aiDayCents(Object.assign({}, $AI, {estimate: {paintingCents: null, checkCents: 4, bibleCents: 12}}), 8)")"
 t_eq "aiDayCents: without the critic, no checks" 100 "$(m "M.aiDayCents(Object.assign({}, $AI, {critic: false}), 8)")"
+t_eq "aiDayCents: both bible tries made today count, so the day is never below what is spent" 144 \
+  "$(m "M.aiDayCents(Object.assign({}, $AI, {bibleToday: 2}), 8)")"
 t_eq "aiDollars" '$1.32|$0.05|$12.00' "$(m 'M.aiDollars(132) + "|" + M.aiDollars(5) + "|" + M.aiDollars(1200)')"
 
 # The dropdown.

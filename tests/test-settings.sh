@@ -178,5 +178,13 @@ t_eq "load_settings: AI paintings a day off from the environment reads as 0" 0 "
 jq '.bar.layout.right[0].aiDailyLimit = "abc"' "$SHELL_JSON" >"$T_TMP/s.json" && mv "$T_TMP/s.json" "$SHELL_JSON"
 load_settings
 t_eq "load_settings: a hand-edited abc reads as the default 8, not Off" 8 "${SETTINGS[aiDailyLimit]}"
+# A JSON number is read as the panel reads it (Model.aiLimit): the same value
+# however it was written, a fraction refused in both.
+for pair in 4.0:4 -0:0 1e1:10 4.5:8 12:12; do
+  jq --argjson v "${pair%%:*}" '.bar.layout.right[0].aiDailyLimit = $v' "$SHELL_JSON" >"$T_TMP/s.json" &&
+    mv "$T_TMP/s.json" "$SHELL_JSON"
+  load_settings
+  t_eq "load_settings: a stored number ${pair%%:*} reads as ${pair#*:}" "${pair#*:}" "${SETTINGS[aiDailyLimit]}"
+done
 
 t_done

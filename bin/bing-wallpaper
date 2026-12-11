@@ -243,7 +243,9 @@ load_settings() {
   for key in "${!DEFAULTS[@]}"; do
     # Not `.[$k] // empty`: that treats a stored `false` as missing, and every
     # boolean setting turned off would silently read back as its default.
-    value=$("$JQ" -r --arg k "$key" '.[$k] | if . == null then empty else tostring end' <<<"$entry")
+    # A JSON number is read as the panel reads it: 4.0 and 4 are both 4.
+    value=$("$JQ" -r --arg k "$key" \
+      '.[$k] | if . == null then empty elif type == "number" then (. + 0 | tostring) else tostring end' <<<"$entry")
     env_key="BING_WALLPAPER_$(tr '[:lower:]' '[:upper:]' <<<"$key")"
     if [[ -n ${!env_key:-} ]]; then
       value="${!env_key}"
