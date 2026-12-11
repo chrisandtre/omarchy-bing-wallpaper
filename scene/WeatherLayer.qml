@@ -426,9 +426,18 @@ Item {
   // in the air once it goes finishes its fall then (onPausedChanged); a
   // system that stops while frozen would leave its last streaks drawn, so
   // the painters show only while it runs.
+  //
+  // The system runs on rainAirborne, set when rain starts and cleared when
+  // the linger runs out, never on the linger timer itself: a timer's
+  // restart() turns it off and on again, and a particle system that stops,
+  // even for an instant, clears everything in the air.
   readonly property bool raining: rainLevel > 0.002
-  onRainingChanged: if (!raining) rainLinger.restart()
-  Timer { id: rainLinger; interval: 3000 }
+  property bool rainAirborne: false
+  onRainingChanged: {
+    if (raining) { rainAirborne = true; rainLinger.stop() }
+    else rainLinger.restart()
+  }
+  Timer { id: rainLinger; interval: 3000; onTriggered: if (!root.raining) root.rainAirborne = false }
 
   // Qt un-pauses a particle system whenever it starts running, behind the
   // binding's back: rain that begins under a window would fall (and redraw
@@ -436,7 +445,7 @@ Item {
   ParticleSystem {
     id: rainSystem
     anchors.fill: parent
-    running: root.raining || rainLinger.running
+    running: root.raining || root.rainAirborne
     paused: root.paused
     onPausedChanged: if (!paused && root.paused) pause()
     onRunningChanged: if (running && root.paused) pause()
@@ -535,15 +544,20 @@ Item {
 
   // When the snow stops, the flakes in the air fall out of the picture (the
   // far ones take about half a minute) instead of vanishing all at once;
-  // under a window, once it goes, as the rain does.
+  // under a window, once it goes, as the rain does (and for the same reason
+  // the system runs on snowAirborne, not on the timer).
   readonly property bool snowing: snowLevel > 0.002
-  onSnowingChanged: if (!snowing) snowLinger.restart()
-  Timer { id: snowLinger; interval: 36000 }
+  property bool snowAirborne: false
+  onSnowingChanged: {
+    if (snowing) { snowAirborne = true; snowLinger.stop() }
+    else snowLinger.restart()
+  }
+  Timer { id: snowLinger; interval: 36000; onTriggered: if (!root.snowing) root.snowAirborne = false }
 
   ParticleSystem {
     id: snowSystem
     anchors.fill: parent
-    running: root.snowing || snowLinger.running
+    running: root.snowing || root.snowAirborne
     paused: root.paused
     onPausedChanged: if (!paused && root.paused) pause()
     onRunningChanged: if (running && root.paused) pause()
@@ -714,8 +728,14 @@ Item {
     } else {
       // What was still in the air when the weather stopped under a window
       // finishes its fall now, in view.
-      if (!raining && rainSystem.running) rainLinger.restart()
-      if (!snowing && snowSystem.running) snowLinger.restart()
+      if (!raining && rainAirborne) rainLinger.restart()
+      if (!snowing && snowAirborne) snowLinger.restart()
     }
+  }
+
+  // Weather already falling when the layer is made has no change to report.
+  Component.onCompleted: {
+    rainAirborne = raining
+    snowAirborne = snowing
   }
 }

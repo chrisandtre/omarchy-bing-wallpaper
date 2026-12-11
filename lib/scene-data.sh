@@ -200,8 +200,8 @@ scene_geocode_store() {
 # "N 39.74 W 104.99", "39.74 North 104.99 West", "lat 39.74 lon -104.99" (or
 # "Lat: .., Lon: ..", either way round), ISO 6709's "+39.74-104.99", and
 # degrees, minutes and seconds as Wikipedia or a map shows them,
-# "39°44′21″N 104°59′05″W" (or with ' and '' or curly quotes for the marks).
-# Prints "lat lon".
+# "39°44′21″N 104°59′05″W" (or with ' and '' or curly quotes for the marks),
+# and decimal commas, "48,8566 2,3522". Prints "lat lon".
 scene_parse_coords() {
   local out la lo
   out=$(scene_coords_awk parse "$1") || return 1
@@ -212,12 +212,14 @@ scene_parse_coords() {
 }
 
 # Text that is plainly meant as coordinates, readable or not: a number with a
-# degree, minute or second mark, a decimal number, or a number with a sign in
-# front, anywhere in it; or, with nothing else in it, a number labelled lat or
-# lon, or two numbers that could be a latitude and a longitude. Such text is
-# never sent to the geocoder as a place name: it would give the place away at
-# full precision for nothing. Postcodes are not coordinates and are looked up
-# like any place: "80202", "80202-1234", "30-001", "SE11 5EW", "114 55".
+# degree, minute or second mark, a decimal number (point or comma), or a
+# number with a sign in front, anywhere in it; or, with nothing else in it, a
+# number labelled lat or lon, or two or more bare numbers that are not written
+# as a postcode. Such text is never sent to the geocoder as a place name: it
+# would give the place away at full precision for nothing. Postcodes are not
+# coordinates and are looked up like any place: "80202", "02134",
+# "80202-1234", "30-001", "01.310-100", "LV-1050", "SE11 5EW", "N2N 1E5",
+# "114 55".
 scene_coords_like() { scene_coords_awk like "$1"; }
 
 # The tokenizer behind both. The marks become d, m and s (lowercase: the
@@ -234,9 +236,20 @@ scene_coords_awk() {
     function hemi(t) { return t ~ /^[NSEW]$/ }
     function mark(t) { return t ~ /^[dms]$/ }
     BEGIN {
-      gsub(/[,;:=\/()\[\]{}\t]/, " ", s)
-      nw = split(s, w, " ")
       n = 0; bad = 0; decimals = 0; signed = 0; labels = 0; compass = 0
+      # A decimal comma, as much of Europe writes it ("48,8566 2,3522"):
+      # coordinates either way. Read as decimals only when there are exactly
+      # two and no decimal point; otherwise the commas part the numbers
+      # ("39,104").
+      tmp = s
+      dc = gsub(/[0-9],[0-9]/, "&", tmp)
+      if (dc) decimals++
+      if (dc == 2 && s !~ /\./ && s !~ /[0-9],[0-9]+,[0-9]/)
+        while (match(s, /[0-9],[0-9]/)) s = substr(s, 1, RSTART) "." substr(s, RSTART + 2)
+      gsub(/[,;:=\/()\[\]{}\t]/, " ", s)
+      # A Canadian postcode whose letters are all compass points ("N2N 1E5").
+      if (s ~ /(^| )[A-Z][0-9][A-Z] *[0-9][A-Z][0-9]( |$)/) bad = 1
+      nw = split(s, w, " ")
       for (i = 1; i <= nw; i++) {
         x = w[i]
         if (x !~ /[0-9]/) gsub(/\./, "", x)
@@ -245,12 +258,20 @@ scene_coords_awk() {
         if (x == "LAT" || x == "LATITUDE") { t[++n] = "A"; labels++; continue }
         if (x == "LON" || x == "LONG" || x == "LNG" || x == "LONGITUDE") { t[++n] = "O"; labels++; continue }
         if (x == "NORTH" || x == "SOUTH" || x == "EAST" || x == "WEST") { t[++n] = substr(x, 1, 1); compass++; continue }
-        # "80202-1234", "30-001": a postcode with a hyphen. Two coordinates
-        # written without a gap have a decimal point, or a sign in front.
-        if (x ~ /[0-9][-+][0-9]/ && x !~ /^[-+]/ && x !~ /\./) { bad = 1; continue }
+        # "80202-1234", "30-001", "01.310-100": a postcode with a hyphen.
+        # Two coordinates written without a gap have a sign in front, or are
+        # both decimals ("39.74-104.99").
+        if (x ~ /[0-9][-+][0-9]/ && x !~ /^[-+]/) {
+          np = split(x, part, /[-+]/)
+          for (q = 1; q <= np; q++) if (part[q] !~ /[0-9]\.[0-9]/) break
+          if (q <= np) { bad = 1; continue }
+        }
         L = length(x)
         for (j = 1; j <= L; ) {
           c = substr(x, j, 1)
+          # A sign starts a word or follows a number ("+39.74-104.99", "40d-74d");
+          # after a letter it is a hyphen ("LV-1050", "F-7", "Sector-62").
+          if (c ~ /[-+]/ && j > 1 && substr(x, j - 1, 1) !~ /[0-9dms]/) { bad = 1; j++; continue }
           if (c ~ /[0-9.]/ || (c ~ /[-+]/ && substr(x, j + 1, 1) ~ /[0-9.]/)) {
             k = j + (c ~ /[-+]/ ? 1 : 0)
             while (k <= L && substr(x, k, 1) ~ /[0-9.]/) k++
@@ -287,9 +308,12 @@ scene_coords_awk() {
         if (marked || decimals || signed) exit 0
         if (bad) exit 1
         if (labels && nums >= 1) exit 0
-        # Two bare whole numbers: coordinates if they could be a latitude and
-        # a longitude ("39 -104"), a postcode otherwise ("114 55", "040 01").
-        exit !(nums >= 2 && (compass || (length(first) <= 2 && first + 0 <= 90 && length(second) <= 3 && second + 0 <= 180)))
+        # Bare whole numbers: one is a postcode ("10115"), and so are two in
+        # the shapes postcodes are written ("114 55", "040 01", "110 001").
+        # Any other two or more are coordinates, or a grid reference
+        # ("39 104", "530034 180381").
+        if (nums == 2 && !compass && length(first) == 3 && (length(second) == 2 || length(second) == 3)) exit 1
+        exit !(nums >= 2)
       }
       if (bad) exit 1
       k = 1

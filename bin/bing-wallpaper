@@ -317,9 +317,12 @@ set_setting() {
   valid_setting_value "$key" "$value" || fail "invalid value '$value' for $key"
   [[ -f $SHELL_JSON ]] || fail "$SHELL_JSON does not exist; enable the plugin first"
 
-  case "$value" in
+  # The JSON type follows the default's: free text stays a string whatever it
+  # looks like, so a postcode keeps its leading zeros ("02134") and a place
+  # called "true" stays a word.
+  case "${DEFAULTS[$key]}" in
     true | false) jq_value="$value" ;;
-    *) if [[ $value =~ ^[0-9]+$ ]]; then jq_value="$value"; else jq_value=$("$JQ" -Rn --arg v "$value" '$v'); fi ;;
+    *) if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then jq_value="$value"; else jq_value=$("$JQ" -Rn --arg v "$value" '$v'); fi ;;
   esac
 
   tmp=$(mktemp "$SHELL_JSON.XXXXXX")

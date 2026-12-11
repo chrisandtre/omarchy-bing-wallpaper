@@ -117,4 +117,30 @@ accept market en-GB; reject market EN-gb
 accept retentionDays 7; reject retentionDays 0
 accept screensaverStyle depth; reject screensaverStyle sepia
 
+# `set` writes each value with its default's JSON type: numbers stay numbers
+# and switches booleans, but free text is a string whatever it looks like, so
+# a postcode keeps its leading zeros.
+setter=$(sed -n '/^set_setting() {/,/^}/p' "$SCRIPT")
+[[ -n $setter ]] || { echo "Bail out! set_setting not found in $SCRIPT"; exit 1; }
+eval "$setter"
+fail() { echo "fail: $*" >&2; return 1; }
+# shellcheck disable=SC2034  # read by set_setting
+JQ=$(command -v jq) MV=$(command -v mv)
+PLUGIN_ID="io.github.chrisandtre.bing-wallpaper"
+t_tmpdir; SHELL_JSON="$T_TMP/shell.json"
+printf '{"bar":{"layout":{"right":[{"id":"%s"}]}}}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+stored() { jq -c --arg id "$PLUGIN_ID" --arg k "$1" '.bar.layout.right[] | select(.id == $id) | .[$k]' "$SHELL_JSON"; }
+set_setting sceneLocation 02134
+t_eq "set: a postcode with a leading zero is stored as text" '"02134"' "$(stored sceneLocation)"
+set_setting sceneLocation "040 01"
+t_eq "set: a postcode with a space likewise" '"040 01"' "$(stored sceneLocation)"
+set_setting sceneLocation true
+t_eq "set: a place that reads like a switch is still text" '"true"' "$(stored sceneLocation)"
+set_setting retentionDays 30
+t_eq "set: a number setting is stored as a number" '30' "$(stored retentionDays)"
+set_setting notify false
+t_eq "set: a switch is stored as a boolean" 'false' "$(stored notify)"
+set_setting market en-GB
+t_eq "set: other text is a string" '"en-GB"' "$(stored market)"
+
 t_done

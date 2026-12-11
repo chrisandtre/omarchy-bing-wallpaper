@@ -285,13 +285,23 @@ for AWK in "${AWKS[@]}"; do
     t_eq "$tag scene_parse_coords: $dms" "39.73917 -104.98472" "$(scene_parse_coords "$dms")"
   done
   t_eq "$tag scene_parse_coords: decimal seconds" "39.73919 -104.99031" "$(scene_parse_coords "39°44'21.1''N 104°59'25.1''W")"
+  # Decimal commas, as much of Europe writes them; a single comma between
+  # numbers still parts them.
+  for form in "48,8566 2,3522" "48,8566; 2,3522" "48,8566, 2,3522" "lat 48,8566 lon 2,3522"; do
+    t_eq "$tag scene_parse_coords: $form" "48.8566 2.3522" "$(scene_parse_coords "$form")"
+  done
+  t_eq "$tag scene_parse_coords: 52,520008; 13,404954" "52.520008 13.404954" "$(scene_parse_coords "52,520008; 13,404954")"
+  t_eq "$tag scene_parse_coords: decimal-comma minutes" "48.85667 2.35167" "$(scene_parse_coords "48°51,4′N 2°21,1′E")"
+  t_eq "$tag scene_parse_coords: 39,104 is two numbers" "39 104" "$(scene_parse_coords "39,104")"
   for form in "39.7410" "39.74 -104.99 7" "-39.74 N 104.99 W" "95.1, 10" "Englewood, CO" "" "39°61′N 104°W" \
               "39.74E 104.99E" "N39.74 W104.99 E" "lat 39.74 lat 104.99" "lon 10 lon 20" "lat 39.74 W 104.99 N" \
-              "39.74 - 104.99" "+394421-1045903" "Denver 39.74 -104.99"; do
+              "39.74 - 104.99" "+394421-1045903" "Denver 39.74 -104.99" "530034 180381" "1,2,3,4" "48,85,2,35" \
+              "01.310-100" "LV-1050" "N2N 1E5" "E-11"; do
     t_not "$tag scene_parse_coords: not coordinates: '$form'" scene_parse_coords "$form"
   done
   for form in "39.7410 -104.9903 55" '40°26′46″N 79°58′56″X' "lat 39.74" "+394421-1045903" "39.7410" \
-              "39.74 - 104.99" "Denver 39.74 -104.99" "Lat: 39.7392 Lon: -104.9903 Long: 5"; do
+              "39.74 - 104.99" "Denver 39.74 -104.99" "Lat: 39.7392 Lon: -104.9903 Long: 5" "530034 180381" \
+              "48,85,2,35" "1,5 km north of Lyon"; do
     n=$(fetches)
     SETTINGS[sceneLocation]=$form
     scene_resolve_location
@@ -302,19 +312,23 @@ for AWK in "${AWKS[@]}"; do
   t_ok "$tag scene_coords_like: two bare numbers" scene_coords_like "39.7410 -104.9903 55"
   t_ok "$tag scene_coords_like: a degree mark among words" scene_coords_like "Denver 39°44′N"
   for form in "+39.7392-104.9903" "+394421-1045903" "39.74-104.99" "39.7410" "(39.7392, -104.9903)" \
-              "Lat: 39.7392 Lon: -104.9903" "39 -104" "39 104" "39N 104W" "lat 39"; do
+              "Lat: 39.7392 Lon: -104.9903" "39 -104" "39 104" "39N 104W" "lat 39" "48,8566 2,3522" \
+              "52,520008; 13,404954" "39,104" "1,2,3,4" "530034 180381" "39 44 21 104 59 5" "45 90"; do
     t_ok "$tag scene_coords_like: '$form'" scene_coords_like "$form"
   done
   for form in "Sewanee" "Area 51, NV" "80202" "10115" "SW1" "NE1 4ST" "75001 Paris" "L'Aquila" "Long Beach 90802" "Lone Pine" \
               "80202-1234" "30-001" "060-0001" "01310-100" "SE11 5EW" "E14 5NS" "N1 1NE" "W1 1SE" "N16" "114 55" \
-              "110 001" "040 01" "64140 Lons" "78980 Longnes" "West End 2" "2 West" "Westbury" "St. John's" "Saint-Étienne"; do
+              "110 001" "040 01" "64140 Lons" "78980 Longnes" "West End 2" "2 West" "Westbury" "St. John's" "Saint-Étienne" \
+              "02134" "01.310-100" "São Paulo, 01.310-100" "20.040-020" "30.130-910" "LV-1050" "Riga, LV-1050" \
+              "LT-01100" "MD-2001" "D-10115" "A-1010" "CH-8001" "F-7, Islamabad" "E-11, Islamabad" "Sector-62" \
+              "DHA Phase-5" "N2N 1E5" "S7N 5E5" "N2N1E5" "N2N-1E5" "E1E 1N1"; do
     t_not "$tag scene_coords_like: a place or a postcode: '$form'" scene_coords_like "$form"
   done
   n=$(fetches)
   SETTINGS[sceneLocation]=80202
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a postcode is looked up like a place" "$(( n + 1 )) geocode" "$(fetches) $LOC_SOURCE"
-  for form in "SE11 5EW" "114 55" "64140 Lons"; do
+  for form in "SE11 5EW" "114 55" "64140 Lons" "01.310-100" "Riga, LV-1050" "E-11, Islamabad" "N2N 1E5" "02134"; do
     n=$(fetches)
     SETTINGS[sceneLocation]=$form
     scene_resolve_location
@@ -323,6 +337,10 @@ for AWK in "${AWKS[@]}"; do
   SETTINGS[sceneLocation]="lon -74.006 lat 40.7128"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: labels say which number is which" "40.7128 -74.006 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
+  n=$(fetches)
+  SETTINGS[sceneLocation]="48,8566 2,3522"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: decimal commas are coordinates" "48.8566 2.3522 setting $n" "$LOC_LAT $LOC_LON $LOC_SOURCE $(fetches)"
   SETTINGS[sceneLocation]="Englewood, CO"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a place name is geocoded" "39.64777 -104.98776 geocode Englewood, Colorado" "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_NAME"
