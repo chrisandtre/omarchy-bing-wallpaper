@@ -18,11 +18,13 @@ All notable changes to this project are documented here. The format follows
   to two decimals, about once an hour. "Here" is your time zone's principal
   city out of the box, found without a network request; `sceneLocation` takes
   a place name (looked up once with Open-Meteo's geocoder; a name it does
-  not know is tried again a day later; a postcode works too) or coordinates
+  not know is tried again a day later; a postcode works too, and `set` keeps
+  it as text, so `02134` keeps its zero) or coordinates
   (`39.74,-104.99`, `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, ISO 6709's
   `+39.74-104.99`, `39°44′21″N 104°59′05″W`, a map's `39°44'21.1"N ...` or
-  decimal commas, `48,8566 2,3522`); text that looks like coordinates is
-  never sent to the geocoder, even when it cannot be read, and `set` says so. On by default; `scene=false` puts
+  decimal commas, `48,8566 2,3522`); text that looks like coordinates, a
+  plus code included, is never sent to the geocoder, even when it cannot be
+  read, and `set` says so. On by default; `scene=false` puts
   the original picture back. The theme keeps the original picture's palette.
 - **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
   upload. A light model for the sun's height grades exposure, colour and
@@ -100,9 +102,10 @@ All notable changes to this project are documented here. The format follows
   defaults, so for example `applyTheme=false` and `notify=false` did nothing;
   `bing-wallpaper status` and the archive had the same problem with false
   values.
-- `set` stored any all-digit value as a JSON number, whatever the setting, so
-  a text setting lost its leading zeros. A setting is now stored with its
-  default's type: numbers as numbers, switches as booleans, text as text.
+- Numbers with a leading zero: `set lightStart 08` (or `09`) failed with an
+  arithmetic error, and `set retentionDays 0400` was range-checked as octal
+  256 but stored as 400, which the next run then ignored. Numbers are now
+  read as decimal wherever they come from.
 
 ### Security
 

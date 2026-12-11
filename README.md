@@ -50,8 +50,9 @@ window rather than a wallpaper — worth a spare monitor.
   `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, Wikipedia's
   `39°44′21″N 104°59′05″W`, a map's `39°44'21.1"N 104°59'05.1"W` and
   decimal commas, `48,8566 2,3522`, work too; anything that looks like
-  coordinates is never sent to the geocoder, even when it cannot be read, and
-  a postcode, `02134` or `N2N 1E5`, is looked up like a place).
+  coordinates, a plus code included, is never sent to the geocoder, even when
+  it cannot be read, and a postcode, `02134` or `N2N 1E5`, is looked up like
+  a place).
 - **The light** comes from the sun's real position, computed on your machine
   from the NOAA solar equations: morning and afternoon light, golden hour, the
   blue hours, night. **The weather** comes from [Open-Meteo](https://open-meteo.com/):

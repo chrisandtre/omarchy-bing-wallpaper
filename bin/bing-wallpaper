@@ -252,6 +252,8 @@ load_settings() {
     # A value the setter would refuse (a hand edit of shell.json, a stray
     # environment variable) is not passed on; the default stands in for it.
     valid_setting_value "$key" "$value" || value="${DEFAULTS[$key]}"
+    # A number as the code that does arithmetic on it reads it: "08" is 8.
+    if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then value=$((10#$value)); fi
     SETTINGS[$key]="$value"
   done
 }
@@ -278,9 +280,10 @@ valid_setting_value() {
     extractMode)   [[ $value =~ ^[a-z-]+$ ]] ;;
     applyTheme)    [[ $value =~ ^(true|false)$ ]] ;;
     notify)        [[ $value =~ ^(true|false)$ ]] ;;
-    retentionDays) [[ $value =~ ^[0-9]+$ ]] && (( value >= 1 && value <= 365 )) ;;
-    lightStart)    [[ $value =~ ^[0-9]+$ ]] && (( value >= 0 && value <= 23 )) ;;
-    lightEnd)      [[ $value =~ ^[0-9]+$ ]] && (( value >= 0 && value <= 24 )) ;;
+    # Numbers are decimal: 10# keeps "08" from reading as octal.
+    retentionDays) [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value >= 1 && 10#$value <= 365 )) ;;
+    lightStart)    [[ $value =~ ^[0-9]{1,2}$ ]] && (( 10#$value <= 23 )) ;;
+    lightEnd)      [[ $value =~ ^[0-9]{1,2}$ ]] && (( 10#$value <= 24 )) ;;
     resolution)    [[ $value =~ ^(UHD|1920x1200|1920x1080)$ ]] ;;
     screensaver)   [[ $value =~ ^(true|false)$ ]] ;;
     screensaverSize)
@@ -316,6 +319,8 @@ set_setting() {
   setting_input "$key" "$value"; value=$REPLY
   valid_setting_value "$key" "$value" || fail "invalid value '$value' for $key"
   [[ -f $SHELL_JSON ]] || fail "$SHELL_JSON does not exist; enable the plugin first"
+  # Stored as the decimal number it was checked as ("08" is 8).
+  if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then value=$((10#$value)); fi
 
   # The JSON type follows the default's: free text stays a string whatever it
   # looks like, so a postcode keeps its leading zeros ("02134") and a place
