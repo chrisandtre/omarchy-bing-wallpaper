@@ -105,6 +105,15 @@ END {
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (!F[y, x] && L[y, x] > gl) { lr += R[y, x]; lg += G[y, x]; lb += B[y, x]; lc++ }
     if (lc > 0) printf "litR=%.4f\nlitG=%.4f\nlitB=%.4f\n", lr / lc, lg / lc, lb / lc
   }
+  # Filled holes stay half sky: a spire, a column's capital or a distant tree
+  # line can sit in one (and in blue-hour light, stone is as blue as sky). An
+  # aurora's bright green band high in the sky is sky outright, or it shows
+  # through the clouds of an overcast hour.
+  for (y = 0; y < horizon * 0.85; y++) for (x = 0; x < W; x++) {
+    if (!F[y, x] || S[y, x]) continue
+    r = R[y, x]; g = G[y, x]; b = B[y, x]
+    if (g > r * 1.4 && g > b * 1.05 && L[y, x] > 0.3 && T[y, x] < 0.06) S[y, x] = 1
+  }
   print "P2" > maskout; print W, H > maskout; print 255 > maskout
   for (y = 0; y < H; y++) { line = ""; for (x = 0; x < W; x++) line = line (F[y, x] ? (S[y, x] ? 255 : 128) : 0) " "; print line > maskout }
   close(maskout)
