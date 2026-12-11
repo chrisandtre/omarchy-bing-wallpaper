@@ -77,7 +77,8 @@ Two engines paint the frames:
   grades rather than invents: it can make a photograph darker, cooler, greyer
   and wetter, but it cannot switch on a city's lights or turn a night
   photograph into day.
-- **AI** (optional, with your own API keys): Claude studies each picture once
+- **AI** (optional, with your own API keys, within the number of **AI
+  paintings a day** you allow): Claude studies each picture once
   and writes a *scene bible* — what must never move, which lights come on after
   dark, how this place looks in fog or snow, a caption for each time of day —
   then checks every painted frame against the original and sends a bad one back.
@@ -89,7 +90,9 @@ Frames change on the hour (the service checks every minute, so a laptop waking
 from suspend catches up straight away; in the few time zones whose offset is
 not whole hours, such as India's, the turn comes at :30 or :45). `bing-wallpaper day` renders today hour
 by hour into a contact sheet if you want to see the whole day at once.
-`bing-wallpaper set scene false` puts the original picture back. The scene
+`bing-wallpaper set scene false` puts the original picture back, as does
+switching off **Living scene** in the panel; the first time the scene changes
+your wallpaper, a notification says so and names the switch. The scene
 only ever replaces its own frames and today's picture: pick another wallpaper,
 or go back to an earlier Bing picture with `omarchy theme bg next`, and it
 leaves your choice alone until the next picture arrives. The theme
@@ -249,6 +252,8 @@ anything; the update is still yours to review and run. Turn the check off with
 | See the living scene's whole day at once | `bing-wallpaper day` prints the path of a contact sheet, one frame per hour; `day --sky rain` shows a rainy day |
 | Put this hour's frame on screen now (redrawn if the sun or the weather changed) | `bing-wallpaper scene`, or `omarchy-shell io.github.chrisandtre.bing-wallpaper scene` |
 | Paint the day's AI keyframes now (with a key) | `omarchy-shell io.github.chrisandtre.bing-wallpaper ahead` |
+| Keep the picture as Bing took it | Switch off **Living scene** in the panel, or `bing-wallpaper set scene false` |
+| Limit or turn off AI | **AI paintings a day** in the panel, or `bing-wallpaper set aiDailyLimit 4` (`off` for none) |
 
 A picture you pick by hand stays until Bing's next image lands, then the daily
 rhythm resumes.
@@ -256,7 +261,8 @@ rhythm resumes.
 ## Settings
 
 The panel has the settings most people touch: region, palette mode, palette
-style, the re-theme switch, and the living scene's switches. They are stored
+style, the re-theme switch, the living scene's switch, and how many AI
+paintings a day it may use. They are stored
 inline on the widget's entry in `~/.config/omarchy/shell.json`, the same way
 every Omarchy bar widget stores its options, so nothing else on your system is
 modified.
@@ -282,16 +288,15 @@ modified.
 | `scene` | `true` | The [living scene](#living-scene): relight the wallpaper every hour for the sun and the weather. `false` puts the original picture back |
 | `sceneClock` | `here` | Whose time and weather: `here` (yours) or `scene` (the picture's own place) |
 | `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
-| `sceneEngine` | `auto` | `auto`: AI keyframes when an image key is stored, else the local engine. `local`: never call an AI service |
 | `sceneLayer` | `true` | The living layer over the wallpaper: motion, weather effects and caption |
 | `sceneMotion` | `true` | The layer shows the picture itself with a slow drift and long crossfades (opaque). `false`: a transparent overlay of weather and caption only |
 | `sceneCaption` | `true` | A small caption on the layer: the hour's line, place, local time, weather |
 | `units` | `auto` | Temperatures in `metric` (°C) or `imperial` (°F). `auto` is °F for the `en-US` region and °C for the others, in the panel and the desktop caption alike |
-| `aiProvider` | `auto` | Image model for painted keyframes: `gemini`, `openai`, `off`, or `auto` (whichever key is stored, Gemini first) |
+| `aiProvider` | `auto` | Image model for painted keyframes: `gemini`, `openai`, `off` (shown as None: no painting; Claude still writes captions, within `aiDailyLimit`), or `auto` (whichever key is stored, Gemini first) |
 | `aiModel` | `auto` | Image model id; `auto` means `gemini-nano-banana-3` (Gemini) or `gpt-image-2.6-sunburst` (OpenAI) |
 | `aiClaudeModel` | `claude-opus-5-5` | Claude model for the scene bible and the critic (any `claude-*` id) |
 | `aiCritic` | `true` | Claude checks each painted keyframe against the original; a rejected one is painted once more, then left to the local engine |
-| `aiDailyLimit` | `12` | Most image generations a day (0-48), retries included; `0` pauses painting |
+| `aiDailyLimit` | `8` | **AI paintings a day** in the panel: the most image generations the living scene may ask for in a day (0-48), the critic's retries included; Claude stays within the same number plus two (a check per painting, two tries at a scene bible). Every request takes its share before it is sent. `0` (or `off`) turns the AI off: nothing is sent to an AI service, even with keys stored. Counts start again at midnight on this computer |
 | `showTitle` | `true` | Show the title next to the icon in the bar |
 | `maxTitleChars` | `28` | Truncate long titles in the bar |
 
@@ -304,7 +309,9 @@ Example entry in `shell.json`:
 ## AI (optional)
 
 The living scene needs no account and no key: the local engine relights every
-hour on your machine. With API keys of your own it paints instead.
+hour on your machine. With API keys of your own it paints instead — as much as
+you allow under **AI paintings a day** (8 a day by default; Off keeps
+everything on this computer).
 
 | Key | What it adds |
 |-----|--------------|
@@ -322,9 +329,11 @@ out of your shell history and out of `ps`:
 bing-wallpaper ai-key gemini                         # paste the key, press Enter (not echoed)
 bing-wallpaper ai-key anthropic
 pass show api/openai | bing-wallpaper ai-key openai  # or straight from a password manager
-bing-wallpaper ai-key status                         # which keys are stored
+bing-wallpaper ai-key status                         # which keys are stored, today's AI use and its cost
 bing-wallpaper ai-key gemini --remove
 ```
+
+Storing a key says what it will be used for and today's allowance.
 
 Each key is kept in its own file, `~/.config/bing-wallpaper/keys/<provider>`
 (under `$XDG_CONFIG_HOME`), the directory mode 0700 and the file 0600, and never
@@ -351,26 +360,48 @@ the day. A rejected key or a spent quota pauses that provider until tomorrow
 reached the provider (you are offline, or the upload was cut off) or that it
 failed itself (a server error) costs nothing and is tried again an hour later.
 Changing a setting while a pass runs (the scene or the AI off, another
-provider, a lower limit) takes effect before its next upload.
+provider, a lower limit, or Off) takes effect before its next upload.
 
-**What it costs.** You pay the providers directly, at their prices (these are
-December 2026 list prices; check their pricing pages):
+**What it costs.** You pay the providers directly. **AI paintings a day** in
+the panel (`aiDailyLimit`) sets the most the scene may use: Off, 4, 8 (the
+default), 12 or 24, or up to 48 from a terminal.
 
-- Gemini: about $0.05 per keyframe at 2K and $0.11 at 4K (Bing's UHD pictures
-  are painted at 4K). A typical day needs 6 to 12 keyframes, so roughly $0.30
-  to $1.30 a day.
-- Claude: the scene bible once per picture and the critic once per keyframe
-  (twice when it sends one back). With the default `claude-opus-5-5`, at $4 /
-  $20 per million input / output tokens, that is roughly a few cents per
-  keyframe.
-- OpenAI: billed per image by OpenAI.
-- `aiDailyLimit` (12 by default) caps image generations per day, retries
-  included (every request the provider answered counts, whether or not a
-  frame came of it, and so does one sent in full that it did not answer in
-  time, since it may still finish and bill it), so the worst day is known in
-  advance. `sceneEngine=local` switches
-  all AI off without removing your keys; `aiProvider=off` stops the painting
-  but keeps Claude's captions.
+- Each painting is one image generation; a painting the critic sends back
+  costs a second one. Claude checks each painting at most once and gets two
+  tries a day at a scene bible, so its requests stay within the same number
+  plus two.
+- Every request takes its share of today's allowance before it is sent, and
+  gets it back only if it never reached the provider (you were offline, or the
+  upload was cut off). One sent in full but not answered in time keeps its
+  share, since the provider may still finish and bill it.
+- At the limit, painting stops for the day: the hours not painted yet are
+  relit on this computer, and the paintings already made keep being used. A
+  painting already on its way is finished and kept. The allowance starts again
+  at midnight on this computer's clock.
+- **Off** (`0`, or `off`) sends nothing to any AI service, even with keys
+  stored. `aiProvider=off` stops the painting but keeps Claude's captions.
+
+The panel shows today's use with an estimate of its cost, and
+`bing-wallpaper ai-key status` prints the same. Estimates use
+December 2026 list prices, which change: they are a guide, not a bill, and
+your provider's bill is the real figure. At those prices a day comes to about the following,
+with Gemini painting Bing's UHD pictures at 4K (about $0.11 each; $0.05 at 2K)
+and `claude-opus-5-5` ($4 / $20 per million input / output tokens) checking
+each painting (about $0.04) and writing one scene bible (about $0.12):
+
+| AI paintings a day | About |
+|---|---|
+| 4 | $0.72 |
+| 8 (default) | $1.32 |
+| 12 | $1.92 |
+| 24 | $3.72 |
+
+Claude's answers are capped in length, so even a long check costs at most
+about $0.18 and a scene bible about $0.35. A model the plugin has no price for
+(another `aiModel` or `aiClaudeModel`, or OpenAI, which bills per image at its
+own rates) gets no estimate; the limit still applies. For a hard ceiling in
+money, also set a spend limit in your provider's console: when it is reached,
+the plugin pauses that provider until the next day.
 
 ## Privacy
 
@@ -391,8 +422,8 @@ What the living scene sends, and to whom:
   picture's headline, story and coordinates (once an hour while today's
   entry is missing there; for a picture older than the week it keeps, once at
   most, and not at all when the last copy already starts after it).
-- **The AI provider you chose**, and only with a key stored: today's picture
-  (scaled to at most 2048 pixels) and Bing's caption for it (title, headline,
+- **The AI provider you chose**, and only with a key stored and **AI paintings
+  a day** not Off: today's picture (scaled to at most 2048 pixels) and Bing's caption for it (title, headline,
   story, credit, place) go to Anthropic for the scene bible; the picture and a
   painted frame go to Anthropic for each critic check; the picture and a prompt
   built from Bing's caption and the scene bible go to Google or OpenAI for each
@@ -590,8 +621,9 @@ For people who like to know before they install:
   `x.y.z`; off with `updateCheck=false`). With the living scene on:
   `api.open-meteo.com` for the forecast (coordinates rounded to two decimals,
   about once an hour) and `geocoding-api.open-meteo.com` once for a place name
-  you set. Only with an API key stored: `api.anthropic.com`,
-  `generativelanguage.googleapis.com`, `api.openai.com`. Every request is
+  you set. Only with an API key stored and AI paintings a day not Off:
+  `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.openai.com`.
+  Every request is
   https-only and every response size-capped (see [Privacy](#privacy) for what
   is sent).
 - **Writes:** `~/.config/omarchy/themes/bing/` (the generated theme and images,
@@ -657,7 +689,7 @@ bing-wallpaper day [--sky clear|cloudy|overcast|fog|rain|snow|storm] [FILE]
                              # path (default ~/.local/state/bing-wallpaper/scene/today.jpg)
 bing-wallpaper ai-key anthropic|gemini|openai [--remove]
                              # store (or remove) an API key, read from stdin
-bing-wallpaper ai-key status # which API keys are stored
+bing-wallpaper ai-key status # which API keys are stored, today's AI use and its estimated cost
 ```
 
 Every setting can be overridden per invocation with `BING_WALLPAPER_<KEY>`,
@@ -703,7 +735,8 @@ tests/run.sh -q              # only failures and the summary
 
 They cover the sun against reference ephemerides, weather codes, geocoding and
 forecasts read from fixtures, the AI clients against a mock `curl`, the local
-relighting engine (skipped without ImageMagick), settings validation, and this
+relighting engine (skipped without ImageMagick), settings validation, the
+panel's logic in `Model.js` (with `node`; skipped without it), and this
 README against the code. A check marked `# TODO` is a known cosmetic bug,
 reported but not failing the run; anything this README promises, privacy above
 all, fails it. They want `bash`, `jq`, ImageMagick as `magick` (a one-line

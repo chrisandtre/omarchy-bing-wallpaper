@@ -27,9 +27,9 @@ done
 
 # The defaults the README and the contract document.
 declare -A WANT=(
-  [scene]=true [sceneClock]=here [sceneLocation]=auto [sceneEngine]=auto [sceneLayer]=true
+  [scene]=true [sceneClock]=here [sceneLocation]=auto [sceneLayer]=true
   [sceneMotion]=true [sceneCaption]=true [units]=auto [aiProvider]=auto [aiModel]=auto
-  [aiClaudeModel]=claude-opus-5-5 [aiCritic]=true [aiDailyLimit]=12
+  [aiClaudeModel]=claude-opus-5-5 [aiCritic]=true [aiDailyLimit]=8
 )
 for key in $(printf '%s\n' "${!WANT[@]}" | sort); do
   t_eq "default $key" "${WANT[$key]}" "${DEFAULTS[$key]:-<missing>}"
@@ -45,8 +45,9 @@ done
 accept sceneClock here; accept sceneClock scene
 reject sceneClock there; reject sceneClock ""; reject sceneClock Here
 
-accept sceneEngine auto; accept sceneEngine local
-reject sceneEngine ai; reject sceneEngine ""
+# AI paintings a day at Off (0) replaced the engine switch.
+t_eq "sceneEngine is no longer a setting" "" "${DEFAULTS[sceneEngine]-}"
+reject sceneEngine auto
 
 accept units auto; accept units metric; accept units imperial
 reject units kelvin; reject units ""
@@ -62,8 +63,8 @@ accept aiClaudeModel claude-opus-5-5; accept aiClaudeModel claude-sonnet-4-6; ac
 reject aiClaudeModel gpt-4; reject aiClaudeModel claude-; reject aiClaudeModel claude-Opus
 reject aiClaudeModel "claude-opus-5-5; rm -rf ~"; reject aiClaudeModel "claude-$(printf 'x%.0s' {1..61})"; reject aiClaudeModel ""
 
-accept aiDailyLimit 0; accept aiDailyLimit 12; accept aiDailyLimit 48
-reject aiDailyLimit 49; reject aiDailyLimit -1; reject aiDailyLimit 12a; reject aiDailyLimit ""; reject aiDailyLimit 1e3
+for n in 0 4 8 12 24 48 08 09; do accept aiDailyLimit "$n"; done
+for n in 49 -1 12a "" 1e3 100 008 " 8" Off off; do reject aiDailyLimit "$n"; done
 
 # sceneLocation: auto, "lat,lon", or a place name for the geocoder.
 accept sceneLocation auto
@@ -92,6 +93,12 @@ setting_input sceneLocation 'Denver"'
 t_eq "setting_input: any double quote does" "Denver''" "$REPLY"
 setting_input aiModel 'a"b'
 t_eq "setting_input: other settings are left alone" 'a"b' "$REPLY"
+setting_input aiDailyLimit off
+t_eq "setting_input: off is 0 AI paintings a day" 0 "$REPLY"
+setting_input aiDailyLimit OFF
+t_eq "setting_input: ... in any case" 0 "$REPLY"
+setting_input sceneLocation off
+t_eq "setting_input: a place called off is left alone" off "$REPLY"
 reject sceneLocation 'Denver$HOME'
 reject sceneLocation '$(id)'
 reject sceneLocation 'Denver`id`'
@@ -149,6 +156,8 @@ notify|false|false|a switch is stored as a boolean
 market|en-GB|"en-GB"|other text is a string
 lightStart|08|8|an hour with a leading zero is stored as its decimal number
 retentionDays|030|30|so is a day count
+aiDailyLimit|off|0|AI paintings a day off is stored as the number 0
+aiDailyLimit|08|8|and 08 as 8
 SETS
 t_not "set refuses an invalid value" set_setting retentionDays 0
 t_eq "set: ... and leaves the stored one alone" 30 "$(stored retentionDays)"
@@ -161,9 +170,13 @@ for fn in setting_entry load_settings; do
 done
 set_setting sceneLocation 02134
 jq '.bar.layout.right[0].lightEnd = "019"' "$SHELL_JSON" >"$T_TMP/s.json" && mv "$T_TMP/s.json" "$SHELL_JSON"
-BING_WALLPAPER_LIGHTSTART=08 load_settings
+BING_WALLPAPER_LIGHTSTART=08 BING_WALLPAPER_AIDAILYLIMIT=off load_settings
 t_eq "load_settings: an hour of 08 from the environment reads as 8" 8 "${SETTINGS[lightStart]}"
 t_eq "load_settings: 019 from shell.json reads as 19" 19 "${SETTINGS[lightEnd]}"
 t_eq "load_settings: the stored text setting keeps its zeros" 02134 "${SETTINGS[sceneLocation]}"
+t_eq "load_settings: AI paintings a day off from the environment reads as 0" 0 "${SETTINGS[aiDailyLimit]}"
+jq '.bar.layout.right[0].aiDailyLimit = "abc"' "$SHELL_JSON" >"$T_TMP/s.json" && mv "$T_TMP/s.json" "$SHELL_JSON"
+load_settings
+t_eq "load_settings: a hand-edited abc reads as the default 8, not Off" 8 "${SETTINGS[aiDailyLimit]}"
 
 t_done

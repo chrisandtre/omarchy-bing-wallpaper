@@ -40,16 +40,28 @@ All notable changes to this project are documented here. The format follows
   day and each sky the forecast brings; every hour shows the nearest keyframe
   graded to the exact height of the sun. The AI pass runs as its own job
   (`bing-wallpaper scene --ahead`, ten-minute deadline), never inside a
-  refresh, and within `aiDailyLimit` image generations a day (12 by default;
-  every request the provider answered, or that was sent in full and not
-  answered in time, counts). A rejected key or a spent quota pauses that
+  refresh, and within the AI paintings a day you allow. A rejected key or a spent quota pauses that
   provider for the day; a request that never reached it (offline, or an upload cut off)
   or that it failed itself (a server error) costs nothing and leaves it alone
   for an hour, and so does a scene bible Claude did not answer in time.
-  Whatever is not painted is relit locally. `sceneEngine=local` keeps
-  everything local. Settings changed while a pass runs take effect before
+  Whatever is not painted is relit locally. Settings changed while a pass runs take effect before
   its next upload, and the scene bible, with the keyframes that follow it,
   waits (up to three hours) for Bing's story of the picture.
+- **A daily AI allowance.** **AI paintings a day** in the panel
+  (`aiDailyLimit`) sets how much AI the living scene may use: Off, 4, 8 (the
+  default), 12 or 24 paintings, or up to 48 with
+  `bing-wallpaper set aiDailyLimit N`. Every request takes its share before it
+  is sent (a retry the critic asks for counts as a painting) and gets it back
+  only if it never reached the provider. Claude stays within the same number
+  plus two: a check per painting and two tries a day at a scene bible. At the
+  limit the rest of the day is relit locally, and the count starts again at
+  midnight on your computer. Off (`0`, or `off`) sends nothing to any AI
+  service, even with keys stored. The panel and `bing-wallpaper ai-key status`
+  show today's use with an estimated cost at December 2026 list prices (none
+  for a model the plugin has no price for; the limit still applies), and
+  storing a key says what it will use.
+- The first time the living scene changes the wallpaper, one notification
+  says so and where to switch it off.
 - **Living layer.** A click-through window per screen on the Bottom layer,
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans
@@ -61,20 +73,22 @@ All notable changes to this project are documented here. The format follows
   `sceneMotion=false` makes it a transparent weather-only overlay.
 - **Through the day** in the panel: the frame on screen, the sun and weather
   in a line with the Open-Meteo credit, a filmstrip of today's hourly frames,
-  and which engine painted them. New controls for the living scene, its clock,
-  units, motion, weather layer, caption, engine, AI provider and critic; the
-  location is shown with a hint for setting it.
+  and which engine painted them. New controls: the living scene's switch and,
+  beside it, AI paintings a day with today's use; the AI provider and critic;
+  its clock, units, motion, weather layer and caption. The location is shown
+  with a hint for setting it.
 - Commands: `bing-wallpaper scene [--ahead] [--at EPOCH]`, `bing-wallpaper day
   [--sky S] [FILE]` (today hour by hour as a contact sheet), and
   `bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]` (the key is read
   from stdin) with `ai-key status`. IPC: `scene` and `ahead`.
-- Settings: `scene`, `sceneClock`, `sceneLocation`, `sceneEngine`,
-  `sceneLayer`, `sceneMotion`, `sceneCaption`, `units`, `aiProvider`,
-  `aiModel`, `aiClaudeModel`, `aiCritic`, `aiDailyLimit`.
+- Settings: `scene`, `sceneClock`, `sceneLocation`, `sceneLayer`,
+  `sceneMotion`, `sceneCaption`, `units`, `aiProvider`, `aiModel`,
+  `aiClaudeModel`, `aiCritic`, `aiDailyLimit`.
 - Tests: `tests/run.sh` checks the sun against reference ephemerides, the
   weather codes, geocoding and forecasts from fixtures, the AI clients against
-  a mock `curl`, the relighting engine, settings validation, and the README
-  against the code, without network or keys. CI runs them under gawk and
+  a mock `curl`, the relighting engine, settings validation, the panel's
+  logic (with `node`), and the README against the code, without network or
+  keys. CI runs them under gawk and
   mawk on a pinned Ubuntu 24.04 runner, and ShellCheck now covers `lib/` and
   `tests/` too.
 
@@ -87,7 +101,8 @@ All notable changes to this project are documented here. The format follows
   `www.bing.com/hp/api/model` once a day for the picture's story and
   coordinates (hourly while the picture's entry is missing);
   `api.open-meteo.com` and `geocoding-api.open-meteo.com` while
-  the scene is on; and only with a key stored, `api.anthropic.com`,
+  the scene is on; and only with a key stored and AI paintings a day not
+  Off, `api.anthropic.com`,
   `generativelanguage.googleapis.com` and `api.openai.com`. The README's
   Privacy section lists what goes where.
 - The manifest description mentions the living scene.

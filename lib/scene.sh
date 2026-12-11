@@ -334,46 +334,119 @@ scene_restore_background() {
 
 # ------------------------------------------------------------ AI bookkeeping
 
-scene_ai_usage() {
-  local today
-  today=$(date +%F)
-  "$JQ" -c --arg d "$today" 'if .date == $d then . else {date: $d, images: 0, claude: 0} end' "$SCENE_USAGE" 2>/dev/null ||
-    printf '{"date":"%s","images":0,"claude":0}' "$today"
+# The day's AI allowance. aiDailyLimit (AI paintings a day in the panel) is
+# the most image generations the scene may ask for in a day, a painting the
+# critic sends back included; Claude stays within the same number plus two (a
+# check per painting, two tries a day at a scene bible); 0 sends nothing to
+# any AI service. Every request takes its share before it is sent, under a
+# lock, and gets it back only when it provably never reached the provider
+# (AI_SPENT=0). The day is this computer's: counts start again at midnight.
+#
+# ai-usage.json: {date, images, claude, bible, paused-<p>, retry-<p>, lastError}
+# ("claude" includes the bible tries). Every write goes through
+# scene_ai_update; reads are lock-free.
+SCENE_USAGE_LOCK="$SCENE_DIR/ai-usage.lock"
+SCENE_USAGE_LOCK_WAIT=10
+SCENE_AI_BIBLE_TRIES=2
+
+scene_ai_today() { date -d "@$(now_epoch)" +%F; }
+scene_ai_on() { (( ${SETTINGS[aiDailyLimit]:-0} > 0 )); }
+
+# Today's caps as JSON: {"images":L,"claude":L+2,"bible":2}, all 0 when off.
+scene_ai_caps() {
+  local n=${SETTINGS[aiDailyLimit]:-0} b=$SCENE_AI_BIBLE_TRIES
+  (( n > 0 )) || b=0
+  printf '{"images":%d,"claude":%d,"bible":%d}' "$n" "$(( n > 0 ? n + b : 0 ))" "$b"
 }
 
-scene_ai_count() {
-  local what="$1" usage tmp
-  mkdir -p "$SCENE_DIR"
-  usage=$(scene_ai_usage)
-  tmp=$(mktemp "$SCENE_DIR/usage.XXXXXX") || return 1
-  "$JQ" -c --arg w "$what" '.[$w] = ((.[$w] // 0) + 1)' <<<"$usage" >"$tmp" && "$MV" "$tmp" "$SCENE_USAGE"
+# Today's record. Another day's is a fresh one, except a record dated
+# tomorrow (the clock was set back): that day's use stands. A record that
+# cannot be read fails closed: written today, it reads as used up (and says
+# why); written before today, it reads as a fresh day.
+scene_ai_usage() {
+  local today
+  today=$(scene_ai_today)
+  if [[ ! -e $SCENE_USAGE ]]; then
+    printf '{"date":"%s","images":0,"claude":0,"bible":0}\n' "$today"
+    return 0
+  fi
+  "$JQ" -ce --arg d "$today" '
+    (($d + "T12:00:00Z") | fromdateiso8601 + 86400 | strftime("%Y-%m-%d")) as $next
+    | if type != "object" or any(.images, .claude, .bible; . != null and type != "number") then error("unreadable")
+      elif .date == $d or .date == $next then .
+      else {date: $d, images: 0, claude: 0, bible: 0} end' "$SCENE_USAGE" 2>/dev/null && return 0
+  if [[ $(date -r "$SCENE_USAGE" +%F 2>/dev/null) < "$today" ]]; then
+    printf '{"date":"%s","images":0,"claude":0,"bible":0}\n' "$today"
+    return 0
+  fi
+  printf '{"date":"%s","images":48,"claude":50,"bible":2,"unreadable":true,"lastError":"AI use today could not be read, so AI waits until tomorrow"}\n' "$today"
+}
+
+# Apply a jq FILTER (with its jq ARGS) to today's record, under the lock. A
+# filter that yields false or null changes nothing and fails, as does a lock
+# not had within SCENE_USAGE_LOCK_WAIT seconds or a write that fails.
+#   scene_ai_update FILTER [ARGS...]
+scene_ai_update() {
+  local filter="$1"
+  shift
+  mkdir -p "$SCENE_DIR" || return 1
+  (
+    flock -w "$SCENE_USAGE_LOCK_WAIT" 5 || exit 1
+    usage=$(scene_ai_usage) || exit 1
+    tmp=$(mktemp "$SCENE_DIR/usage.XXXXXX") || exit 1
+    if "$JQ" -ce "$@" "$filter" <<<"$usage" >"$tmp" 2>/dev/null && "$MV" -f "$tmp" "$SCENE_USAGE"; then exit 0; fi
+    rm -f "$tmp"
+    exit 1
+  ) 5>"$SCENE_USAGE_LOCK"
+}
+
+# Whether every counter in $keys is still under its cap in $caps.
+SCENE_AI_FITS='. as $u | ($keys | split(" ")) as $k
+  | ((.unreadable // false) | not) and all($k[]; ($u[.] // 0) < ($caps[.] // 0))'
+
+# Whether a request counting against KEYS (images, claude, bible) would fit
+# today. Reads only: scene_ai_take is what reserves.
+scene_ai_has() {
+  scene_ai_on || return 1
+  "$JQ" -e --arg keys "$*" --argjson caps "$(scene_ai_caps)" "$SCENE_AI_FITS" <<<"$(scene_ai_usage)" >/dev/null 2>&1
+}
+
+# Take one share of each counter in KEYS, all or none, before a request is
+# sent. Fails (and nothing may be sent) when any is at its cap, the AI is off,
+# or the record cannot be read or written.
+scene_ai_take() {
+  scene_ai_on || return 1
+  # shellcheck disable=SC2016  # jq's own $variables
+  scene_ai_update "if $SCENE_AI_FITS then reduce (\$keys | split(\" \"))[] as \$x (.; .[\$x] = ((.[\$x] // 0) + 1)) else false end" \
+    --arg keys "$*" --argjson caps "$(scene_ai_caps)" || return 1
+  SCENE_AI_TAKEN=$(scene_ai_today)
+}
+
+# Give back what scene_ai_take took, for a request that never reached the
+# provider (AI_SPENT=0); not across midnight, when the day has started again.
+scene_ai_give_back() {
+  [[ ${SCENE_AI_TAKEN:-} == "$(scene_ai_today)" ]] || return 0
+  # shellcheck disable=SC2016  # jq's own $variables
+  scene_ai_update 'reduce ($keys | split(" "))[] as $x (.; .[$x] = ([(.[$x] // 0) - 1, 0] | max))' --arg keys "$*"
 }
 
 scene_ai_note() {
-  local key="$1" value="$2" usage tmp
-  usage=$(scene_ai_usage)
-  tmp=$(mktemp "$SCENE_DIR/usage.XXXXXX") || return 1
-  "$JQ" -c --arg k "$key" --arg v "$value" '.[$k] = $v' <<<"$usage" >"$tmp" && "$MV" "$tmp" "$SCENE_USAGE"
+  # shellcheck disable=SC2016  # jq's own $variables
+  scene_ai_update '.[$k] = $v' --arg k "$1" --arg v "$2"
 }
 
-scene_ai_images_left() {
-  local used limit="${SETTINGS[aiDailyLimit]}"
-  used=$(scene_ai_usage | "$JQ" -r '.images // 0')
-  echo $(( limit - used ))
-}
-
-# The image provider in use, or nothing when AI is off, unkeyed, paused for
-# the day (quota, bad key), waiting out a passing failure or out of today's
-# budget.
+# The image provider in use, or nothing when the AI is off, unkeyed, paused
+# for the day (quota, bad key), waiting out a passing failure or out of
+# today's paintings.
 scene_ai_provider() {
   local provider paused
-  [[ ${SETTINGS[sceneEngine]} == auto ]] || return 0
+  scene_ai_on || return 0
   provider=$(ai_image_provider "${SETTINGS[aiProvider]}")
   [[ -n $provider ]] || return 0
   paused=$(scene_ai_usage | "$JQ" -r --arg p "$provider" '.["paused-" + $p] // empty')
   [[ -n $paused ]] && return 0
   scene_ai_waiting "$provider" && return 0
-  (( $(scene_ai_images_left) > 0 )) || return 0
+  scene_ai_has images || return 0
   printf '%s' "$provider"
 }
 
@@ -437,7 +510,7 @@ scene_plan() {
 
 # Make one keyframe. Returns 0 when it exists afterwards.
 scene_make_keyframe() {
-  local provider="$1" anchor="$2" class="$3" at="$4" model prompt key hint="" verdict tries=0 rejected=0 season month
+  local provider="$1" anchor="$2" class="$3" at="$4" model prompt key hint="" verdict vf crc tries=0 rejected=0 season month
   model=$(scene_ai_model "$provider")
   key="$PIC_DIR/key-$anchor-$class.jpg"
   month=$(date -d "@$at" +%-m)
@@ -453,11 +526,13 @@ scene_make_keyframe() {
     # An image and a critique take a minute or two; do not start one late.
     (( $(ai_time_left) >= 120 )) || break
     ai_prompt "$PIC_DIR/bible.json" "$anchor" "$class" "$season" "$PIC_TITLE" "${PIC_PLACE:-$PIC_COPYRIGHT}" "$hint" "$prompt" || break
+    # The painting's share of today's allowance, before anything is sent.
+    scene_ai_take images || break
     log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
     if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
-      # Only a request that may have cost something counts against the
-      # day's budget (see AI_SPENT).
-      (( AI_SPENT )) && scene_ai_count images
+      # A request that never reached the provider gives its share back (see
+      # AI_SPENT); one that may have cost something keeps it.
+      (( AI_SPENT )) || scene_ai_give_back images
       case "$AI_FAIL_KIND" in
         blocked) : >"$PIC_DIR/key-$anchor-$class.failed"; scene_ai_note lastError "$AI_ERROR" ;;
         auth) scene_ai_note "paused-$provider" "the $provider key was rejected"; scene_ai_note lastError "the $provider key was rejected" ;;
@@ -467,15 +542,25 @@ scene_make_keyframe() {
       log "bing-wallpaper: $provider: ${AI_ERROR:-failed}"
       break
     fi
-    scene_ai_count images
     # The critic is a filter, not a gate: if it cannot judge (or may no
-    # longer be asked), the frame stands.
+    # longer be asked, or today's Claude requests are used), the frame stands.
     load_settings
-    if scene_enabled && [[ ${SETTINGS[aiCritic]} == true && ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
+    if scene_enabled && scene_ai_on && [[ ${SETTINGS[aiCritic]} == true ]] && ai_has_key anthropic &&
        [[ -s $PIC_DIR/bible.json ]]; then
-      scene_ai_count claude
-      verdict=$(ai_critic "$PIC_IMAGE" "$key.new.jpg" "${SETTINGS[aiClaudeModel]}" "$PIC_DIR/bible.json" "$anchor" "$class")
-      if (( $? == 1 )); then
+      crc=2
+      if ! scene_ai_take claude; then
+        log "bing-wallpaper: $anchor / $class kept without a check: today's Claude requests are used"
+      elif ! vf=$(mktemp "$PIC_DIR/critic.XXXXXX"); then
+        scene_ai_give_back claude
+      else
+        # Not in $(...): AI_SPENT must reach this shell.
+        ai_critic "$PIC_IMAGE" "$key.new.jpg" "${SETTINGS[aiClaudeModel]}" "$PIC_DIR/bible.json" "$anchor" "$class" >"$vf"
+        crc=$?
+        (( AI_SPENT )) || scene_ai_give_back claude
+        verdict=$(<"$vf")
+        rm -f "$vf"
+      fi
+      if (( crc == 1 )); then
         hint=${verdict:-"Keep the composition and every structure exactly as in the original."}
         rejected=$(( rejected + 1 ))
         log "bing-wallpaper: the critic sent $anchor / $class back: $hint"
@@ -491,6 +576,10 @@ scene_make_keyframe() {
   rm -f "$prompt" "$key.new.jpg"
   # Two rejections: the local engine is better than a wrong picture today.
   (( rejected >= 2 )) && : >"$PIC_DIR/key-$anchor-$class.failed"
+  # One, and no painting left today for the second try: this part of the day
+  # stays local for this picture (no .failed: a later day may try again).
+  (( rejected == 1 )) && scene_ai_on && ! scene_ai_has images &&
+    scene_ai_note lastError "the critic sent a painting back and today's AI paintings are used"
   return 1
 }
 
@@ -581,17 +670,142 @@ scene_write_json() {
     }' >"$tmp" && "$MV" "$tmp" "$SCENE_FILE"
 }
 
+# The AI's state for scene.json (.ai) and `ai-key status`: today's use against
+# the allowance, what would be used, and the estimate's prices (null when the
+# plugin has none for a model; unpriced names the first such model in use).
 scene_ai_state() {
-  local provider="$1"
+  local provider="$1" painter critic=false image_model="" claude_model paint check bible size
+  painter=$(ai_image_provider "${SETTINGS[aiProvider]}")
+  claude_model=${SETTINGS[aiClaudeModel]}
+  ai_has_key anthropic && [[ ${SETTINGS[aiCritic]} == true ]] && critic=true
+  if [[ -n $painter ]]; then
+    image_model=$(scene_ai_model "$painter")
+    size=$(ai_image_size "$painter" "$(scene_render_width)")
+    paint=$(ai_price_cents painting "$image_model" "$size") || paint=null
+  else
+    paint=null
+  fi
+  check=$(ai_price_cents check "$claude_model") || check=null
+  bible=$(ai_price_cents bible "$claude_model") || bible=null
   "$JQ" -nc --argjson usage "$(scene_ai_usage)" --arg provider "$provider" \
     --arg want "${SETTINGS[aiProvider]}" --argjson limit "${SETTINGS[aiDailyLimit]}" \
+    --argjson caps "$(scene_ai_caps)" --arg painter "$painter" --argjson critic "$critic" \
+    --arg imageModel "$image_model" --arg claudeModel "$claude_model" \
+    --argjson paint "$paint" --argjson check "$check" --argjson bible "$bible" --arg asOf "$AI_PRICES_AS_OF" \
     --arg anthropic "$(ai_has_key anthropic && echo 1)" --arg gemini "$(ai_has_key gemini && echo 1)" \
-    --arg openai "$(ai_has_key openai && echo 1)" --arg engine "${SETTINGS[sceneEngine]}" '
-    {provider: $provider, setting: $want, engine: $engine,
+    --arg openai "$(ai_has_key openai && echo 1)" '
+    {provider: $provider, setting: $want, on: ($limit > 0), critic: $critic, painter: $painter,
      keys: {anthropic: ($anthropic == "1"), gemini: ($gemini == "1"), openai: ($openai == "1")},
-     imagesToday: ($usage.images // 0), claudeToday: ($usage.claude // 0), limit: $limit,
+     imagesToday: ($usage.images // 0), claudeToday: ($usage.claude // 0), bibleToday: ($usage.bible // 0),
+     limit: $limit, claudeLimit: $caps.claude, unreadable: ($usage.unreadable // false),
+     imageModel: $imageModel, claudeModel: $claudeModel,
+     estimate: {asOf: $asOf, paintingCents: $paint, checkCents: $check, bibleCents: $bible,
+       unpriced: (if $painter != "" and $paint == null then $imageModel
+                  elif $anthropic == "1" and ($bible == null or ($critic and $painter != "" and $check == null)) then $claudeModel
+                  else "" end)},
      lastError: ($usage.lastError // ""),
      paused: ([$usage | to_entries[] | select(.key | startswith("paused-")) | .value] | first // "")}'
+}
+
+# Estimates from scene_ai_state's JSON, in cents, or null when a price that
+# applies is missing (no partial sums). Model.js computes the same.
+#   day($n): $n paintings, a check for each (critic on) and one bible try
+#   spent: today's use so far
+# shellcheck disable=SC2016  # jq's own $variables
+SCENE_AI_CENTS_JQ='
+  def times($a; $b): if $a == 0 then 0 elif $b == null then null else $a * $b end;
+  def total: if any(.[]; . == null) then null else add end;
+  def day($n): .estimate as $e | if $n == 0 then 0 else
+    [ (if .painter != "" then times($n; $e.paintingCents) else 0 end),
+      (if .painter != "" and .critic then times($n; $e.checkCents) else 0 end),
+      (if .keys.anthropic then times(1; $e.bibleCents) else 0 end) ] | total end;
+  def spent: .estimate as $e |
+    [ times(.imagesToday; $e.paintingCents),
+      times(([.claudeToday - .bibleToday, 0] | max); $e.checkCents),
+      times(.bibleToday; $e.bibleCents) ] | total;'
+
+# Cents as dollars: 132 -> $1.32.
+scene_ai_money() { printf '$%d.%02d' "$(( $1 / 100 ))" "$(( $1 % 100 ))"; }
+
+# The estimate for a whole day at N paintings, in cents; fails when unpriced.
+#   scene_ai_day_cents N [STATE_JSON]
+scene_ai_day_cents() {
+  local state="${2:-}" c
+  [[ -n $state ]] || state=$(scene_ai_state "")
+  c=$("$JQ" -r --argjson n "$1" "$SCENE_AI_CENTS_JQ day(\$n) // empty" <<<"$state") || return 1
+  [[ $c =~ ^[0-9]+$ ]] && printf '%s' "$c"
+}
+
+# `bing-wallpaper ai-key status`, after the key lines: the allowance, today's
+# use and its estimated cost.
+scene_ai_status() {
+  local state n paused spent day
+  if ! scene_enabled; then
+    echo "The living scene is off, so no AI is used (bing-wallpaper set scene true)"
+    return 0
+  fi
+  n=${SETTINGS[aiDailyLimit]}
+  if (( n == 0 )); then
+    echo "AI paintings a day: off, so nothing is sent to an AI service (bing-wallpaper set aiDailyLimit 8, or the Bing panel)"
+    return 0
+  fi
+  state=$(scene_ai_state "")
+  echo "AI paintings a day: $n (bing-wallpaper set aiDailyLimit 0-48, or off; or the Bing panel)"
+  if [[ $("$JQ" -r '.unreadable' <<<"$state") == true ]]; then
+    echo "Today: AI use could not be read, so AI waits until tomorrow"
+    return 0
+  fi
+  "$JQ" -r '"Today: \(.imagesToday) of \(.limit) paintings, \(.claudeToday) of \(.claudeLimit) Claude requests (counts start again at midnight on this computer)"' <<<"$state"
+  paused=$("$JQ" -r '.paused' <<<"$state")
+  [[ -n $paused ]] && printf 'Paused until tomorrow: %s\n' "$paused"
+  if [[ $("$JQ" -r '.painter != "" or .keys.anthropic' <<<"$state") != true ]]; then
+    echo "Nothing is sent until a key is stored: bing-wallpaper ai-key gemini (the README says what it costs)"
+    return 0
+  fi
+  spent=$("$JQ" -r "$SCENE_AI_CENTS_JQ spent // empty" <<<"$state")
+  day=$(scene_ai_day_cents "$n" "$state")
+  if [[ $spent =~ ^[0-9]+$ && $day =~ ^[0-9]+$ ]]; then
+    printf 'Estimated cost: about %s so far, about %s if all %s are used (%s list prices; your provider'\''s bill is what counts)\n' \
+      "$(scene_ai_money "$spent")" "$(scene_ai_money "$day")" "$n" "$AI_PRICES_AS_OF"
+  else
+    printf 'Estimated cost: none for %s; the limit still applies\n' \
+      "$("$JQ" -r '.estimate.unpriced | if . == "" then "this model" else . end' <<<"$state")"
+  fi
+}
+
+# What a newly stored key will be used for, within today's allowance.
+#   scene_ai_consent PROVIDER
+scene_ai_consent() {
+  local provider="$1" n painter model cents
+  n=${SETTINGS[aiDailyLimit]}
+  if ! scene_enabled; then
+    echo "The living scene is off, so nothing is sent yet: bing-wallpaper set scene true."
+    return 0
+  fi
+  if (( n == 0 )); then
+    echo "AI paintings a day is Off, so nothing is sent yet: choose a number in the Bing panel, or bing-wallpaper set aiDailyLimit 8."
+    return 0
+  fi
+  if [[ $provider == anthropic ]]; then
+    echo "Claude will write each picture's scene bible and check paintings, within the same daily allowance: at most $(( n + SCENE_AI_BIBLE_TRIES )) Claude requests a day at $n paintings."
+    return 0
+  fi
+  painter=$(ai_image_provider "${SETTINGS[aiProvider]}")
+  if [[ -z $painter ]]; then
+    echo "AI provider is None in the Bing panel, so nothing is painted (Claude may still write captions)."
+    return 0
+  fi
+  if [[ $painter != "$provider" ]]; then
+    echo "The living scene paints with $painter for now; AI provider in the Bing panel chooses which key is used."
+    return 0
+  fi
+  model=$(scene_ai_model "$provider")
+  if cents=$(ai_price_cents painting "$model" "$(ai_image_size "$provider" "$(scene_render_width)")"); then
+    cents="about $(scene_ai_money "$(( n * cents ))") a day if all are used, at $AI_PRICES_AS_OF list prices"
+  else
+    cents="no cost estimate for $model"
+  fi
+  echo "The living scene may now paint up to $n pictures a day with $provider ($cents). Change it under AI paintings a day in the Bing panel, or: bing-wallpaper set aiDailyLimit 4 (off for none)."
 }
 
 scene_write_disabled() {
@@ -679,15 +893,30 @@ scene_sync() {
   scene_write_json "$frame" "$live" "$at" "$(scene_ai_state "$provider")" "$want_ahead"
   scene_prune
   flock -u 7
+  [[ -n $live ]] && scene_introduce
   return 0
 }
 
-# Whether this picture is still owed a scene bible, now or later.
-# sceneEngine=local keeps everything on this computer; aiProvider=off still
-# allows Claude.
+# The first time the living scene changes the wallpaper, say so once, and
+# where it is switched off. The flag is written first, so a notification
+# that fails (or notify=false) is never repeated.
+scene_introduce() {
+  [[ -z $(state_get sceneIntroduced) ]] || return 0
+  write_state sceneIntroduced="$(now_iso)"
+  declare -F notify >/dev/null || return 0
+  notify 'Bing: your wallpaper now follows the day' \
+    'Today'\''s picture is relit every hour for the sun and the weather. To keep it as Bing took it, switch off Living scene in the Bing panel, or run: bing-wallpaper set scene false' -t 10000
+}
+
+# Whether this picture is still owed a scene bible, now or later, and
+# today's allowance has a try left for one. AI paintings a day at Off keeps
+# everything on this computer; aiProvider=off still allows Claude. A bible
+# the allowance cannot pay for holds nothing back: the keyframes go ahead
+# without it, and a later day may try again.
 scene_bible_due() {
-  [[ ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
-    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]]
+  scene_ai_on && ai_has_key anthropic &&
+    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]] &&
+    scene_ai_has claude bible
 }
 
 # Whether the AI pass should ask for the bible now.
@@ -723,11 +952,12 @@ scene_ahead() {
 
   # Only the picture's own place goes to Claude, never where the user is.
   load_settings
-  if scene_enabled && scene_wants_bible; then
+  if scene_enabled && scene_wants_bible && scene_ai_take claude bible; then
     log "bing-wallpaper: asking Claude for the scene bible"
-    scene_ai_count claude
     if ! ai_bible "$PIC_IMAGE" "$PIC_DIR/bible.json" "${SETTINGS[aiClaudeModel]}" "$PIC_TITLE" "$PIC_HEADLINE" \
          "$PIC_DESC" "$PIC_COPYRIGHT" "$PIC_PLACE" "$(scene_shot)"; then
+      # A request that never reached Anthropic gives its share back.
+      (( AI_SPENT )) || scene_ai_give_back claude bible
       # A real answer that was no use is final for this picture; no answer
       # (offline, a server error, no reply in time) is tried again in an hour.
       if (( AI_ANSWERED )); then : >"$PIC_DIR/bible.failed"; else scene_ai_wait anthropic; fi

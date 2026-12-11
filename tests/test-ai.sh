@@ -52,6 +52,22 @@ t_ok "a key file readable by others is still used" ai_has_key gemini
 t_eq "... and goes back to 0600" 600 "$(stat -c %a "$KEYS/gemini")"
 t_ok "ai_set_key anthropic" ai_set_key anthropic <<<"$ANTHROPIC_KEY"
 
+# ------------------------------------------------------------ estimates
+
+t_eq "ai_price_cents: a Gemini painting at 4K" 11 "$(ai_price_cents painting gemini-nano-banana-3 4K)"
+t_eq "ai_price_cents: ... at 2K" 5 "$(ai_price_cents painting gemini-nano-banana-3 2K)"
+t_eq "ai_price_cents: a Claude check, a scene bible" "4 12" "$(ai_price_cents check claude-opus-5-5) $(ai_price_cents bible claude-opus-5-5)"
+for args in "painting gemini-future-9 4K" "painting gpt-image-2.6-sunburst 2560x1440" "check claude-sonnet-4-6" "bible claude-" "painting gemini-nano-banana-3"; do
+  # shellcheck disable=SC2086  # the words are the arguments
+  t_not "ai_price_cents: no price for $args" ai_price_cents $args
+  # shellcheck disable=SC2086
+  t_eq "... and prints nothing" "" "$(ai_price_cents $args)"
+done
+t_match "the prices say when they are from" '^[A-Z][a-z]+ 20[0-9][0-9]$' "$AI_PRICES_AS_OF"
+t_eq "ai_image_size: Gemini at 3840 wide asks for 4K" 4K "$(ai_image_size gemini 3840)"
+t_eq "ai_image_size: ... at 2752, 2K" 2K "$(ai_image_size gemini 2752)"
+t_eq "ai_image_size: OpenAI" 2560x1440 "$(ai_image_size openai 3840)"
+
 if ! t_have magick; then
   t_skip "the Claude, Gemini and OpenAI clients" "ImageMagick (magick) is not installed"
   t_done
@@ -75,6 +91,7 @@ t_ok "the request: model, structured output, the picture first, no temperature" 
   "$MOCK_DIR/claude.req.1.json"
 t_ok "the key travels in a header file" grep -q 'x-api-key: sk-ant' "$MOCK_DIR/claude.hdr.1"
 t_ok "the API version header is sent" grep -q 'anthropic-version: 2026-10-21' "$MOCK_DIR/claude.hdr.1"
+t_eq "the bible's answer is capped in length" "$AI_BIBLE_MAX_TOKENS" "$("$JQ" .max_tokens "$MOCK_DIR/claude.req.1.json")"
 t_ok "no key on any command line" bash -c "$NO_KEYS_IN_ARGV"
 echo '{"stop_reason":"refusal","content":[]}' >"$MOCK_DIR/claude.body.2"
 ai_bible "$img" "$T/bible2.json" m t h d c p day; rc=$?
@@ -206,6 +223,7 @@ t_eq "the critic rejects a moved composition" 1 "$rc"
 t_eq "... with its hint" "Keep the left tower" "$h"
 t_ok "the critic caches the bible and thinks little" \
   "$JQ" -e '.messages[0].content[1].cache_control.type == "ephemeral" and .output_config.effort == "low"' "$MOCK_DIR/claude.req.7.json"
+t_eq "... and its answer is capped in length" "$AI_CRITIC_MAX_TOKENS" "$("$JQ" .max_tokens "$MOCK_DIR/claude.req.7.json")"
 # Claude had the whole request and did not reply in time: not sent again, but
 # not an answer either, so the scene bible is asked for again later.
 n=$(cat "$MOCK_DIR/claude.count")
@@ -263,5 +281,74 @@ ai_http https://api.anthropic.com/v1/messages "$T/hdr" "$T/out" 1000 300 --data-
 t_eq "a retry that would outlive the deadline is not made" "1 $(( n + 1 ))" "$rc $(cat "$MOCK_DIR/claude.count")"
 rm -f "$MOCK_DIR/claude.status"
 unset AI_DEADLINE
+
+# --------------------------------------------- one generation a call, at most
+
+# The daily allowance counts requests: a retry may follow only a reply that
+# generated nothing (no connection, a server error, Gemini's 400), so one call
+# can be billed for at most one generation. play lines up the replies of the
+# next calls to API (a status, "junk" for a 200 that is no image, "timeout"
+# for an upload sent in full with no reply); billed then prints how many calls
+# the request made and how many of them got a 2xx ("connect": no
+# connection at all).
+play() {
+  local api=$1 n i=0 r; shift
+  n=$(cat "$MOCK_DIR/$api.count" 2>/dev/null || echo 0)
+  START=$n
+  for r in "$@"; do
+    i=$(( i + 1 ))
+    case "$r" in
+      timeout) echo upload >"$MOCK_DIR/$api.timeout.$(( n + i ))" ;;
+      connect) echo connect >"$MOCK_DIR/$api.timeout.$(( n + i ))" ;;
+      junk) echo 200 >"$MOCK_DIR/$api.status.$(( n + i ))"
+            printf '{"candidates":[{"content":{"parts":[{"inlineData":{"data":"%s"}}]}}]}' "$(printf 'no image' | base64 -w0)" >"$MOCK_DIR/$api.body.$(( n + i ))" ;;
+      2*) echo "$r" >"$MOCK_DIR/$api.status.$(( n + i ))" ;;
+      *) echo "$r" >"$MOCK_DIR/$api.status.$(( n + i ))"
+         printf '{"error":{"code":%s,"message":"stub","status":"STUB"}}' "$r" >"$MOCK_DIR/$api.body.$(( n + i ))" ;;
+    esac
+  done
+}
+billed() {
+  local api=$1 end k c=0 st
+  end=$(cat "$MOCK_DIR/$api.count")
+  for (( k = START + 1; k <= end; k++ )); do
+    [[ -f $MOCK_DIR/$api.timeout.$k ]] && continue
+    st=$(cat "$MOCK_DIR/$api.status.$k" 2>/dev/null || cat "$MOCK_DIR/$api.status" 2>/dev/null || echo 200)
+    [[ $st == 2* ]] && c=$(( c + 1 ))
+  done
+  echo "$(( end - START )) $c"
+}
+ai_set_key gemini <<<"$GEMINI_KEY" 2>/dev/null
+ai_set_key openai <<<"$OPENAI_KEY" 2>/dev/null
+cp "$MOCK_DIR/gemini.body.1" "$MOCK_DIR/gemini.body"
+cp "$MOCK_DIR/openai.body.1" "$MOCK_DIR/openai.body"
+cp "$MOCK_DIR/claude.body.1" "$MOCK_DIR/claude.body"
+while read -r api want replies; do
+  # shellcheck disable=SC2086  # the replies are words
+  play "$api" $replies
+  case "$api" in
+    claude) ai_bible "$img" "$T/bible-b.json" m t h d c p day >/dev/null 2>&1 ;;
+    *) ai_relight "$api" m "$img" "$T/p1.txt" "$T/key-b.jpg" 1920 >/dev/null 2>&1 ;;
+  esac
+  t_eq "$api answering $replies: calls, and generations billed (at most one)" "${want/_/ }" "$(billed "$api")"
+done <<'PLAYS'
+gemini 3_1 503 503 200
+gemini 2_1 400 200
+gemini 2_1 409 200
+gemini 2_0 400 400
+gemini 1_1 junk
+gemini 1_0 timeout
+openai 2_1 503 200
+openai 1_0 timeout
+claude 2_1 529 200
+claude 3_1 connect 500 200
+PLAYS
+
+# The critic says nothing about money it did not spend, whatever the last
+# call left behind.
+ai_remove_key anthropic 2>/dev/null
+AI_SPENT=1 AI_ANSWERED=1
+ai_critic "$img" "$T/key1.jpg" m "$T/bible.json" night rain >/dev/null; rc=$?
+t_eq "the critic without a key: cannot judge, and nothing spent" "2 0 0" "$rc $AI_SPENT $AI_ANSWERED"
 
 t_done

@@ -68,14 +68,16 @@ Panel {
   readonly property bool sceneLive: sceneOn && Model.sceneLive(scene)
   readonly property string sceneClock: String(setting("sceneClock", "here"))
   readonly property string sceneLocation: String(setting("sceneLocation", "auto"))
-  readonly property string sceneEngine: String(setting("sceneEngine", "auto"))
   readonly property bool sceneLayer: setting("sceneLayer", true) !== false && setting("sceneLayer", true) !== "false"
   readonly property bool sceneMotion: setting("sceneMotion", true) !== false && setting("sceneMotion", true) !== "false"
   readonly property bool sceneCaption: setting("sceneCaption", true) !== false && setting("sceneCaption", true) !== "false"
   readonly property string aiProvider: String(setting("aiProvider", "auto"))
   readonly property bool aiCritic: setting("aiCritic", true) !== false && setting("aiCritic", true) !== "false"
   readonly property string units: String(setting("units", "auto"))
-  readonly property bool aiApplies: sceneOn && sceneEngine === "auto" && aiProvider !== "off"
+  // AI paintings a day: the one AI control; 0 (Off) sends nothing anywhere.
+  readonly property int aiDailyLimit: Model.aiLimit(setting("aiDailyLimit", Model.AI_LIMIT_DEFAULT))
+  readonly property bool aiOn: sceneOn && aiDailyLimit > 0
+  readonly property bool aiApplies: aiOn && aiProvider !== "off"
   readonly property bool claudeKey: !!scene.ai && !!scene.ai.keys && scene.ai.keys.anthropic === true
   // scene.json can still describe an earlier picture: the new one's first
   // frame is being made, or could not be. Nothing of it is shown then.
@@ -857,11 +859,68 @@ Panel {
             label: "Living scene"
             description: root.sceneOn && root.scene.reason === "imagemagick-missing"
               ? "Needs ImageMagick — run: bing-wallpaper install-deps"
-              : "Relight today's picture every hour for the time of day and the weather"
+              : "Relight today's picture every hour for the time of day and the weather. Off keeps it as Bing took it"
             checked: root.sceneOn
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.update("scene", !root.sceneOn)
+          }
+
+          // How much AI the scene may use a day. The value is written as a
+          // number straight into shell.json (not through `set`), so the
+          // options only ever hold valid ones.
+          Row {
+            width: parent.width
+            spacing: Style.space(10)
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "AI paintings a day"
+              value: String(root.aiDailyLimit)
+              options: Model.aiLimitOptions(root.sceneCurrent ? root.scene.ai : ({}), root.aiDailyLimit)
+              enabled: root.sceneOn
+              opacity: root.sceneOn ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { var n = Number(v); if (n !== root.aiDailyLimit) root.update("aiDailyLimit", n) }
+            }
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "AI provider"
+              value: root.aiProvider
+              options: Model.AI_PROVIDERS
+              enabled: root.aiOn
+              opacity: root.aiOn ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { if (v !== root.aiProvider) root.update("aiProvider", v) }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.sceneOn && text !== ""
+            textFormat: Text.PlainText
+            text: Model.aiBudgetLine(root.sceneCurrent ? root.scene.ai : ({}), root.aiDailyLimit)
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Toggle {
+            width: parent.width
+            label: "AI critic"
+            description: root.claudeKey
+              ? "Claude checks each painting against the original and may ask for one more try, which counts as a painting"
+              : "Claude checks each painting; needs a key: bing-wallpaper ai-key anthropic"
+            checked: root.aiCritic
+            enabled: root.aiApplies
+            opacity: root.aiApplies ? 1 : 0.5
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("aiCritic", !root.aiCritic)
           }
 
           Row {
@@ -965,49 +1024,6 @@ Panel {
             foreground: root.foreground
             fontFamily: root.fontFamily
             onClicked: root.update("sceneCaption", !root.sceneCaption)
-          }
-
-          Row {
-            width: parent.width
-            spacing: Style.space(10)
-
-            Dropdown {
-              width: (parent.width - parent.spacing) / 2
-              label: "Engine"
-              value: root.sceneEngine
-              options: Model.SCENE_ENGINES
-              enabled: root.sceneOn
-              opacity: root.sceneOn ? 1 : 0.5
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              onChanged: function(v) { if (v !== root.sceneEngine) root.update("sceneEngine", v) }
-            }
-
-            Dropdown {
-              width: (parent.width - parent.spacing) / 2
-              label: "AI provider"
-              value: root.aiProvider
-              options: Model.AI_PROVIDERS
-              enabled: root.sceneOn && root.sceneEngine === "auto"
-              opacity: root.sceneOn && root.sceneEngine === "auto" ? 1 : 0.5
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              onChanged: function(v) { if (v !== root.aiProvider) root.update("aiProvider", v) }
-            }
-          }
-
-          Toggle {
-            width: parent.width
-            label: "AI critic"
-            description: root.claudeKey
-              ? "Claude compares each painted frame with the original and asks for one retry"
-              : "Claude checks each painted frame; needs a key: bing-wallpaper ai-key anthropic"
-            checked: root.aiCritic
-            enabled: root.aiApplies
-            opacity: root.aiApplies ? 1 : 0.5
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onClicked: root.update("aiCritic", !root.aiCritic)
           }
 
           Toggle {

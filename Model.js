@@ -250,17 +250,17 @@ var SCENE_CLOCKS = [
   { value: "scene", label: "Where the picture is" }
 ]
 
-var SCENE_ENGINES = [
-  { value: "auto", label: "Auto" },
-  { value: "local", label: "Local only" }
-]
-
 var AI_PROVIDERS = [
   { value: "auto", label: "Auto" },
   { value: "gemini", label: "Gemini" },
   { value: "openai", label: "OpenAI" },
-  { value: "off", label: "Off" }
+  { value: "off", label: "None (captions only)" }
 ]
+
+// AI paintings a day (the aiDailyLimit setting): 0 is Off.
+var AI_LIMIT_DEFAULT = 8
+var AI_LIMIT_MAX = 48
+var AI_LIMIT_PRESETS = [0, 4, 8, 12, 24]
 
 var UNITS = [
   { value: "auto", label: "Auto" },
@@ -460,7 +460,7 @@ function hourTip(hour) {
   var h = sceneObject(hour)
   return [
     hourLabel(h.at), phaseLabel(h.phase), skyLabel(h.sky),
-    h.engine === "ai" ? "painted by AI" : (h.engine === "local" ? "relit locally" : "")
+    h.engine === "ai" ? "painted by AI" : (h.engine === "local" ? "relit on this computer" : "")
   ].filter(function(s) { return s !== "" }).join("  ·  ")
 }
 
@@ -479,30 +479,138 @@ function sceneCount(value) {
   return n === null || n < 0 ? 0 : Math.floor(n)
 }
 
+// The aiDailyLimit setting as bin/bing-wallpaper reads it: 0-48 (leading
+// zeros allowed, "08" is 8), "off" for 0, anything else the default.
+function aiLimit(value) {
+  if (typeof value === "number")
+    return isFinite(value) && Math.floor(value) === value && value >= 0 && value <= AI_LIMIT_MAX ? value : AI_LIMIT_DEFAULT
+  var s = typeof value === "string" ? value : ""
+  if (s.toLowerCase() === "off") return 0
+  if (/^[0-9]{1,2}$/.test(s) && Number(s) <= AI_LIMIT_MAX) return Number(s)
+  return AI_LIMIT_DEFAULT
+}
+
+// Cents as dollars: 132 -> "$1.32".
+function aiDollars(cents) {
+  return "$" + (cents / 100).toFixed(2)
+}
+
+// The estimates, as lib/scene.sh works them out (SCENE_AI_CENTS_JQ), from
+// scene.json's ai: a price is a number of cents or null (no price), and a
+// figure that needs a missing price is null as a whole, never a partial sum.
+function aiPrice(value) {
+  var n = sceneNumber(value)
+  return n === null || n < 0 ? null : n
+}
+
+function aiTimes(count, price) {
+  if (count === 0) return 0
+  return price === null ? null : count * price
+}
+
+function aiTotal(parts) {
+  var sum = 0
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i] === null) return null
+    sum += parts[i]
+  }
+  return sum
+}
+
+// A whole day at n paintings: each painted, checked (critic on) and one bible.
+function aiDayCents(ai, n) {
+  var a = sceneObject(ai)
+  var e = sceneObject(a.estimate)
+  var keys = sceneObject(a.keys)
+  var count = sceneCount(n)
+  if (count === 0) return 0
+  var painter = typeof a.painter === "string" && a.painter !== ""
+  return aiTotal([
+    painter ? aiTimes(count, aiPrice(e.paintingCents)) : 0,
+    painter && a.critic === true ? aiTimes(count, aiPrice(e.checkCents)) : 0,
+    keys.anthropic === true ? aiTimes(1, aiPrice(e.bibleCents)) : 0
+  ])
+}
+
+// Today's use so far.
+function aiSpentCents(ai) {
+  var a = sceneObject(ai)
+  var e = sceneObject(a.estimate)
+  var bible = sceneCount(a.bibleToday)
+  return aiTotal([
+    aiTimes(sceneCount(a.imagesToday), aiPrice(e.paintingCents)),
+    aiTimes(Math.max(sceneCount(a.claudeToday) - bible, 0), aiPrice(e.checkCents)),
+    aiTimes(bible, aiPrice(e.bibleCents))
+  ])
+}
+
+// The AI paintings a day dropdown: the presets, plus a value set in a
+// terminal, each with what a whole day of it would cost (when known).
+function aiLimitOptions(ai, current) {
+  var values = AI_LIMIT_PRESETS.slice()
+  var now = aiLimit(current)
+  if (values.indexOf(now) < 0) values.push(now)
+  values.sort(function(a, b) { return a - b })
+  return values.map(function(n) {
+    if (n === 0) return { value: "0", label: "Off (no AI)" }
+    var label = n + " a day" + (AI_LIMIT_PRESETS.indexOf(n) < 0 ? " (custom)" : "")
+    var cents = aiDayCents(ai, n)
+    if (cents !== null && cents > 0) label += "  ·  about " + aiDollars(cents)
+    return { value: String(n), label: label }
+  })
+}
+
+// The line under the dropdown: today's use against the allowance, and what it
+// has cost so far. `limit` is the setting as the panel has it now.
+function aiBudgetLine(ai, limit) {
+  var a = sceneObject(ai)
+  var n = aiLimit(limit)
+  if (n === 0) return "Off: every hour is relit on this computer and nothing is sent to an AI service"
+  if (!a.keys || typeof a.keys !== "object") return ""
+  var keys = sceneObject(a.keys)
+  if (a.unreadable === true) return "AI use today could not be read, so AI waits until tomorrow"
+  var image = keys.gemini === true || keys.openai === true
+  if (!image && keys.anthropic !== true)
+    return "Uses your own API keys, none stored yet: bing-wallpaper ai-key gemini (the README says what it costs)"
+  if (!image) return "Claude writes the captions; for paintings, store an image key: bing-wallpaper ai-key gemini"
+  if (a.setting === "off")
+    return keys.anthropic === true ? "AI provider is None: Claude writes the captions, nothing is painted"
+                                   : "AI provider is None: nothing is painted"
+  var used = sceneCount(a.imagesToday)
+  var unpriced = typeof a.estimate === "object" && a.estimate && typeof a.estimate.unpriced === "string"
+    ? truncate(a.estimate.unpriced, 60) : ""
+  var spent = unpriced === "" ? aiSpentCents(a) : null
+  var money = spent !== null ? "about " + aiDollars(spent) + (used >= n ? "" : " so far") + " (estimate)"
+    : "no cost estimate" + (unpriced !== "" ? " for " + unpriced : "")
+  if (used > n) return used + " used today, more than " + n + "; the rest of today is relit on this computer"
+  if (used === n) return "All " + n + " used today; the rest of today is relit on this computer, more after midnight  ·  " + money
+  return "Today: " + used + " of " + n + " used  ·  " + money
+}
+
 // How this hour's frame was made and what the AI side is doing:
-//   "Relit locally — add an AI key for painted frames: bing-wallpaper ai-key gemini"
-//   "Painted by AI  ·  Gemini + Claude  ·  3/12 today"
+//   "Relit on this computer — add an AI key for painted frames: bing-wallpaper ai-key gemini"
+//   "Painted by AI  ·  Gemini + Claude  ·  3 of 8 today"
 function aiLine(scene) {
   if (!sceneLive(scene)) return ""
   var ai = sceneObject(scene.ai)
   var keys = sceneObject(ai.keys)
   var painted = scene.engine === "ai"
-  var hour = painted ? "Painted by AI" : "Relit locally"
+  var hour = painted ? "Painted by AI" : "Relit on this computer"
   var provider = aiProviderLabel(ai.provider)
   var used = sceneCount(ai.imagesToday)
   var limit = sceneCount(ai.limit)
-  if (ai.engine === "local") return hour + "  ·  AI painting is off (engine: local only)"
-  if (ai.setting === "off") return hour + "  ·  AI painting is off (AI provider: off)"
+  if (ai.on === false) return hour + "  ·  AI is off"
+  if (ai.setting === "off") return hour + "  ·  AI painting is off (AI provider: None)"
   if (provider !== "") {
-    return (painted ? hour : "Relit locally for now") + "  ·  " +
-      provider + (keys.anthropic === true ? " + Claude" : "") + "  ·  " + used + "/" + limit + " today"
+    return (painted ? hour : "Relit on this computer for now") + "  ·  " +
+      provider + (keys.anthropic === true ? " + Claude" : "") + "  ·  " + used + " of " + limit + " today"
   }
   if (keys.gemini !== true && keys.openai !== true)
     return hour + " — add an AI key for painted frames: bing-wallpaper ai-key gemini"
   var paused = typeof ai.paused === "string" ? truncate(ai.paused, 80) : ""
   if (paused !== "") return hour + "  ·  AI paused for today: " + paused
-  if (limit === 0) return hour + "  ·  AI painting is off (daily limit 0)"
-  if (used >= limit) return hour + "  ·  all " + limit + " of today's AI paintings are done; more tomorrow"
+  if (ai.unreadable === true) return hour + "  ·  AI use today could not be read; AI waits until tomorrow"
+  if (used >= limit) return hour + "  ·  today's " + limit + " AI paintings are used; more after midnight"
   return hour
 }
 
@@ -510,7 +618,7 @@ function aiLine(scene) {
 function aiNote(scene) {
   if (!sceneLive(scene)) return ""
   var ai = sceneObject(scene.ai)
-  if (ai.engine === "local" || ai.setting === "off") return ""
+  if (ai.on === false || ai.setting === "off") return ""
   var error = typeof ai.lastError === "string" ? ai.lastError.replace(/\s+/g, " ").trim() : ""
   return error !== "" ? "Last AI problem: " + truncate(error, 140) : ""
 }

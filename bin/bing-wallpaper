@@ -24,7 +24,7 @@
 #   bing-wallpaper day [--sky S] [FILE]  Render today hour by hour into a contact sheet
 #   bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]
 #                                    Store an API key read from stdin (never from the command line)
-#   bing-wallpaper ai-key status     Show which AI keys are stored
+#   bing-wallpaper ai-key status     Show which AI keys are stored, today's AI use and its estimated cost
 #
 # Settings are read from the plugin's inline entry in ~/.config/omarchy/shell.json
 # (see README). Every setting can also be overridden with an environment variable
@@ -191,7 +191,6 @@ declare -A DEFAULTS=(
   [scene]="true"
   [sceneClock]="here"
   [sceneLocation]="auto"
-  [sceneEngine]="auto"
   [sceneLayer]="true"
   [sceneMotion]="true"
   [sceneCaption]="true"
@@ -200,7 +199,7 @@ declare -A DEFAULTS=(
   [aiModel]="auto"
   [aiClaudeModel]="claude-opus-5-5"
   [aiCritic]="true"
-  [aiDailyLimit]="12"
+  [aiDailyLimit]="8"
 )
 
 log() { printf '%s\n' "$*" >&2; }
@@ -229,10 +228,12 @@ setting_entry() {
 }
 
 # Seconds written with a double quote, as a map shows them (39°44'21.1"N),
-# are kept as '': a double quote is never allowed in a setting. Sets REPLY.
+# are kept as '': a double quote is never allowed in a setting. The word
+# "off" for AI paintings a day is 0. Sets REPLY.
 setting_input() {
   REPLY=$2
   if [[ $1 == sceneLocation ]]; then REPLY=${REPLY//\"/\'\'}; fi
+  if [[ $1 == aiDailyLimit && ${REPLY,,} == off ]]; then REPLY=0; fi
 }
 
 load_settings() {
@@ -301,12 +302,12 @@ valid_setting_value() {
     # "auto", "lat,lon", or a place name for Open-Meteo's geocoder.
     sceneLocation)       [[ $value == auto || $value =~ ^-?[0-9]{1,2}(\.[0-9]+)?,[[:space:]]*-?[0-9]{1,3}(\.[0-9]+)?$ ||
                             ( ${#value} -le 80 && $value =~ ^[^[:cntrl:]\"\\\$\`]+$ ) ]] ;;
-    sceneEngine)         [[ $value =~ ^(auto|local)$ ]] ;;
     units)               [[ $value =~ ^(auto|metric|imperial)$ ]] ;;
     aiProvider)          [[ $value =~ ^(auto|gemini|openai|off)$ ]] ;;
     aiModel)             [[ $value == auto || $value =~ ^[a-z0-9][a-z0-9.-]{1,63}$ ]] ;;
     aiClaudeModel)       [[ $value =~ ^claude-[a-z0-9.-]{1,60}$ ]] ;;
-    aiDailyLimit)        [[ $value =~ ^(0|[1-9][0-9]?)$ ]] && (( value <= 48 )) ;;
+    # AI paintings a day; 0 is Off. setting_input reads "off" as 0.
+    aiDailyLimit)        [[ $value =~ ^[0-9]{1,2}$ ]] && (( 10#$value <= 48 )) ;;
     *) return 1 ;;
   esac
 }
@@ -1716,6 +1717,8 @@ cmd_ai_key() {
       for p in $AI_PROVIDERS; do
         if ai_has_key "$p"; then echo "$p: stored"; else echo "$p: none"; fi
       done
+      scene_pic_from_state >/dev/null 2>&1 || true
+      scene_ai_status
       return 0 ;;
   esac
   ai_valid_provider "$provider" || fail "usage: bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]  (key on stdin)"
@@ -1731,10 +1734,12 @@ cmd_ai_key() {
       ai_set_key "$provider" || exit 1
     fi
     # A new key deserves a fresh try today, and a new Claude key another go
-    # at a scene bible the last one could not get.
-    [[ -s $SCENE_USAGE ]] && "$JQ" -c --arg p "$provider" 'del(.["paused-" + $p], .["retry-" + $p])' "$SCENE_USAGE" >"$SCENE_USAGE.tmp" &&
-      "$MV" -f "$SCENE_USAGE.tmp" "$SCENE_USAGE"
+    # at a scene bible the last one could not get. Today's counts stand.
+    # shellcheck disable=SC2016  # jq's own $variables
+    [[ -s $SCENE_USAGE ]] && scene_ai_update 'del(.["paused-" + $p], .["retry-" + $p])' --arg p "$provider"
     [[ $provider == anthropic ]] && rm -f -- "$SCENE_DIR"/*/bible.failed
+    scene_pic_from_state >/dev/null 2>&1 || true
+    scene_ai_consent "$provider" >&2
   fi
   scene_sync >/dev/null 2>&1 || true
 }
