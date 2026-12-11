@@ -18,10 +18,12 @@ All notable changes to this project are documented here. The format follows
   to two decimals, about once an hour. "Here" is your time zone's principal
   city out of the box, found without a network request; `sceneLocation` takes
   a place name (looked up once with Open-Meteo's geocoder; a name it does
-  not know is tried again a day later) or coordinates (`39.74,-104.99`,
-  `39.74°N 104.99°W`, `39°44′21″N 104°59′05″W`), which are never sent to the
-  geocoder. On by default; `scene=false` puts the original picture back. The
-  theme keeps the original picture's palette.
+  not know is tried again a day later; a postcode works too) or coordinates
+  (`39.74,-104.99`, `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, ISO 6709's
+  `+39.74-104.99`, `39°44′21″N 104°59′05″W` or a map's `39°44'21.1"N ...`);
+  text that looks like coordinates is never sent to the geocoder, even when
+  it cannot be read, and `set` says so. On by default; `scene=false` puts
+  the original picture back. The theme keeps the original picture's palette.
 - **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
   upload. A light model for the sun's height grades exposure, colour and
   saturation; where the picture has a sky it gets a new one that keeps the
@@ -37,14 +39,15 @@ All notable changes to this project are documented here. The format follows
   graded to the exact height of the sun. The AI pass runs as its own job
   (`bing-wallpaper scene --ahead`, ten-minute deadline), never inside a
   refresh, and within `aiDailyLimit` image generations a day (12 by default;
-  every request the provider answered, or had in full and did not answer in
-  time, counts). A rejected key or a spent quota pauses that provider for
-  the day; a request that never reached it (offline) or that it failed
-  itself (a server error) costs nothing and leaves it alone for an hour.
+  every request the provider answered, or that was sent in full and not
+  answered in time, counts). A rejected key or a spent quota pauses that
+  provider for the day; a request that never reached it (offline, or an upload cut off)
+  or that it failed itself (a server error) costs nothing and leaves it alone
+  for an hour, and so does a scene bible Claude did not answer in time.
   Whatever is not painted is relit locally. `sceneEngine=local` keeps
   everything local. Settings changed while a pass runs take effect before
-  its next upload, and the scene bible waits (up to three hours) for Bing's
-  story of the picture.
+  its next upload, and the scene bible, with the keyframes that follow it,
+  waits (up to three hours) for Bing's story of the picture.
 - **Living layer.** A click-through window per screen on the Bottom layer,
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans

@@ -34,13 +34,15 @@ AI_KEY_MAX_BYTES=1024
 # Set by ai_http: HTTP status and, for failures, a short reason.
 AI_HTTP=0
 AI_ERROR=""
-# Set by ai_http, cleared by its callers: 1 once a request may have cost
-# something -- the provider answered (a reply, a refusal, a reply too big to
-# keep), or it had the whole request and no reply came in time (it may still
-# finish and bill it) -- as opposed to no connection or a server error. Only
-# those count against the day's image budget; the rest is a passing failure,
-# tried again later.
+# Set by ai_http, cleared by its callers. AI_ANSWERED: the provider answered
+# (a reply, a refusal, a reply too big to keep), as opposed to no connection,
+# no reply in time or a server error. AI_SPENT: the request may have cost
+# something -- it was answered, or the whole of it went out and no reply came
+# in time (the provider may still finish and bill it). Only those count
+# against the day's image budget; the rest is a passing failure, tried again
+# later.
 AI_ANSWERED=0
+AI_SPENT=0
 # Set by ai_relight on failure: blocked (safety), auth, quota, error.
 AI_FAIL_KIND=""
 
@@ -117,19 +119,47 @@ ai_header_file() {
     esac >"$out" )
 }
 
+# The size of the request body in ai_http's curl options: the file or text
+# of --data-binary, the files and values of -F fields (a multipart body adds
+# its boundaries on top). 0 when there is none.
+ai_body_bytes() {
+  local LC_ALL=C total=0 v n
+  while (( $# )); do
+    case "$1" in
+      --data-binary|-F)
+        v=${2-}
+        if [[ $1 == -F ]]; then
+          v=${v#*=}
+          if [[ $v == [@\<]* ]]; then v=${v%%;*}; fi
+        fi
+        if [[ $v == @* || ( $1 == -F && $v == \<* ) ]]; then
+          n=$("$STAT" -c %s -- "${v:1}" 2>/dev/null) || n=0
+        else
+          n=${#v}
+        fi
+        total=$(( total + n ))
+        shift ;;
+    esac
+    shift
+  done
+  echo "$total"
+}
+
 # One HTTPS POST with a capped response.
 #   ai_http URL HEADERFILE OUT MAX TIMEOUT curl-body-args...
 # Sets AI_HTTP (0 when no reply came). The body is whatever the server sent,
 # up to MAX bytes; a longer one is discarded. Retries a failed connection,
 # 408, 409, 429 (unless it says the spend or quota limit is reached), 5xx and
 # 529 twice, honouring retry-after up to 20 s, inside the caller's overall
-# deadline. A request that went out and got no reply in time is not sent
-# again: the provider may still be working on it.
+# deadline. A request that went out in full and got no reply in time is not
+# sent again: the provider may still be working on it. One cut off on the way
+# out never reached it, and is retried like no connection.
 ai_http() {
   local url="$1" hdrfile="$2" out="$3" max="$4" timeout="$5"
   shift 5
-  local attempt=0 wait size dump code left sent
+  local attempt=0 wait size dump code left sent need wout
   dump="$out.headers"
+  need=$(ai_body_bytes "$@")
   while :; do
     attempt=$(( attempt + 1 ))
     AI_HTTP=0; AI_ERROR=""
@@ -139,15 +169,23 @@ ai_http() {
     if (( left < 15 )); then AI_ERROR="out of time for this pass"; return 1; fi
     (( timeout > left )) && timeout=$left
     "$CURL" -sS --proto '=https' --max-time "$timeout" --connect-timeout 15 \
-      -H @"$hdrfile" -D "$dump" -w '%{stderr}sent=%{size_upload}\n' "$@" "$url" 2>"$out.err" |
+      -H @"$hdrfile" -D "$dump" -w '%{stderr}bw-curl sent=%{size_upload} code=%{response_code}\n' \
+      "$@" "$url" 2>"$out.err" |
       "$HEAD" -c "$(( max + 1 ))" >"$out"
-    code=$("$AWK" '/^HTTP\// { c = $2 } END { print c + 0 }' "$dump" 2>/dev/null)
-    sent=$("$AWK" -F= '$1 == "sent" { v = $2 } END { print int(v + 0) }' "$out.err" 2>/dev/null)
+    # The status is curl's own word for the provider's reply: behind a proxy
+    # the header dump starts with the proxy's "200 Connection established",
+    # which is no reply at all.
+    wout=$("$AWK" '$1 == "bw-curl" { for (i = 2; i <= NF; i++) if (split($i, kv, "=") == 2) v[kv[1]] = kv[2] }
+      END { print int(v["sent"] + 0), int(v["code"] + 0) }' "$out.err" 2>/dev/null)
     rm -f "$out.err"
-    AI_HTTP=${code:-0}
-    case "$AI_HTTP" in 0|408|429|5??) ;; *) AI_ANSWERED=1 ;; esac
-    if (( AI_HTTP == 0 && ${sent:-0} > 0 )); then
-      AI_ANSWERED=1; AI_ERROR="no reply in time"
+    sent=${wout% *} code=${wout#* }
+    [[ $sent =~ ^[0-9]+$ ]] || sent=0
+    # A lone "100 Continue" is no reply either.
+    [[ $code =~ ^[0-9]+$ ]] && (( code >= 200 )) || code=0
+    AI_HTTP=$code
+    case "$AI_HTTP" in 0|408|429|5??) ;; *) AI_ANSWERED=1 AI_SPENT=1 ;; esac
+    if (( AI_HTTP == 0 && sent > 0 && sent >= need )); then
+      AI_SPENT=1; AI_ERROR="no reply in time"
       rm -f "$dump"
       return 1
     fi
@@ -309,7 +347,7 @@ ai_claude_call() {
 ai_bible() {
   local image="$1" out="$2" model="$3" title="$4" headline="$5" desc="$6" copyright="$7" place="$8" shot="$9"
   local t rc=1
-  AI_ANSWERED=0 AI_ERROR=""
+  AI_ANSWERED=0 AI_SPENT=0 AI_ERROR=""
   ai_has_key anthropic || return 2
   ai_tmpdir || return 1
   t=$AI_TMP
@@ -504,7 +542,7 @@ ai_relight() {
   local provider="$1" model="$2" image="$3" prompt="$4" out="$5" width="${6:-3840}" t rc=1 size=2K
   AI_FAIL_KIND=""; AI_ERROR=""
   # shellcheck disable=SC2034  # read by lib/scene.sh
-  AI_ANSWERED=0
+  AI_ANSWERED=0 AI_SPENT=0
   ai_has_key "$provider" || { AI_FAIL_KIND=auth; return 1; }
   (( width > 2752 )) && size=4K
   ai_tmpdir || return 1

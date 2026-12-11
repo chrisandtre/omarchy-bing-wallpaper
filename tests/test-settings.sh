@@ -81,6 +81,17 @@ accept sceneLocation "$(printf 'x%.0s' {1..80})"
 reject sceneLocation ""
 reject sceneLocation "$(printf 'x%.0s' {1..81})"
 reject sceneLocation 'Denver"'
+# ... but seconds as a map writes them, with a double quote, are kept as ''.
+input=$(sed -n '/^setting_input() {/,/^}/p' "$SCRIPT")
+[[ -n $input ]] || { echo "Bail out! setting_input not found in $SCRIPT"; exit 1; }
+eval "$input"
+setting_input sceneLocation "39°44'21.1\"N 104°59'25.1\"W"
+t_eq "setting_input: a map's seconds mark becomes ''" "39°44'21.1''N 104°59'25.1''W" "$REPLY"
+accept sceneLocation "$REPLY"
+setting_input sceneLocation 'Denver"'
+t_eq "setting_input: any double quote does" "Denver''" "$REPLY"
+setting_input aiModel 'a"b'
+t_eq "setting_input: other settings are left alone" 'a"b' "$REPLY"
 reject sceneLocation 'Denver$HOME'
 reject sceneLocation '$(id)'
 reject sceneLocation 'Denver`id`'

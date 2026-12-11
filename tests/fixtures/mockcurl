@@ -8,10 +8,15 @@
 #   $MOCK_DIR/<api>.extra       extra response header lines
 #   $MOCK_DIR/<api>.timeout.<n> the n-th call times out (exit 28, no reply)
 #                               after uploading the request; with "connect"
-#                               in it, before sending anything
+#                               in it, before sending anything; with
+#                               "partial", halfway through the upload
+#   $MOCK_DIR/<api>.proxy       the call goes through an HTTPS proxy: the
+#                               header dump starts with its CONNECT reply
 #
-# Like curl, `-w '%{stderr}sent=%{size_upload}...'` reports the bytes sent on
-# stderr (the request body's size, or 1000 for a form upload).
+# Like curl, -w writes its format after the transfer (on stderr after
+# %{stderr}), with %{size_upload} the bytes sent (the request body, or the
+# form's files and values plus some boundary bytes) and %{response_code} the
+# server's status (0 when no reply came).
 #
 # <api> is claude, gemini or openai by the URL's host; <n> counts calls per
 # api in $MOCK_DIR/<api>.count. Never touches the network.
@@ -23,7 +28,11 @@ while (( $# )); do
     -H) [[ $2 == @* ]] && hdr="${2#@}"; shift 2 ;;
     --data-binary) body="${2#@}"; shift 2 ;;
     -w|--write-out) wout="$2"; shift 2 ;;
-    -F) form=1; shift 2 ;;
+    -F)
+      v=${2#*=}
+      if [[ $v == [@\<]* ]]; then v=${v%%;*}; form=$(( form + $(wc -c <"${v:1}") + 160 ))
+      else form=$(( form + ${#v} + 160 )); fi
+      shift 2 ;;
     --max-time|--connect-timeout|--proto|--max-filesize) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
@@ -40,19 +49,27 @@ n=$(cat "$MOCK_DIR/$k.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n >"$MOCK
 [[ -n $hdr ]] && cp "$hdr" "$MOCK_DIR/$k.hdr.$n"
 sent=0
 [[ -n $body && -f $body ]] && sent=$(wc -c <"$body")
-(( form )) && sent=1000
-report() { [[ $wout == *'%{size_upload}'* ]] && printf 'sent=%s\n' "$1" >&2; return 0; }
+(( form )) && sent=$form
+# -w: written once the transfer is over, as curl does.
+report() {
+  local w=$wout
+  w=${w//'%{stderr}'/}; w=${w//'%{size_upload}'/$1}; w=${w//'%{response_code}'/$2}; w=${w//'\n'/$'\n'}
+  if [[ $wout == '%{stderr}'* ]]; then printf '%s' "$w" >&2; else printf '%s' "$w"; fi
+}
+[[ -n $dump ]] || dump=/dev/null
+: >"$dump"
+[[ -f $MOCK_DIR/$k.proxy ]] && printf 'HTTP/1.1 200 Connection established\r\n\r\n' >>"$dump"
 if [[ -f $MOCK_DIR/$k.timeout.$n ]]; then
   grep -q connect "$MOCK_DIR/$k.timeout.$n" && sent=0
-  report "$sent"
+  grep -q partial "$MOCK_DIR/$k.timeout.$n" && sent=$(( sent / 2 ))
   echo "curl: (28) Operation timed out" >&2
+  [[ -n $wout ]] && report "$sent" 0
   exit 28
 fi
-report "$sent"
 st=$(cat "$MOCK_DIR/$k.status.$n" 2>/dev/null || cat "$MOCK_DIR/$k.status" 2>/dev/null || echo 200)
-[[ -n $dump ]] || dump=/dev/null
-printf 'HTTP/2 %s\r\ncontent-type: application/json\r\n' "$st" >"$dump"
+printf 'HTTP/2 %s\r\ncontent-type: application/json\r\n' "$st" >>"$dump"
 [[ -f $MOCK_DIR/$k.extra ]] && cat "$MOCK_DIR/$k.extra" >>"$dump"
 printf '\r\n' >>"$dump"
 if [[ -f $MOCK_DIR/$k.body.$n ]]; then cat "$MOCK_DIR/$k.body.$n"; else cat "$MOCK_DIR/$k.body" 2>/dev/null; fi
+[[ -n $wout ]] && report "$sent" "$st"
 exit 0

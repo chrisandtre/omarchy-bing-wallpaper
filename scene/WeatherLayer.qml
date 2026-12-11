@@ -69,11 +69,22 @@ Item {
   property real fogLevel: clamp01(fog)
   property real starLevel: clamp01(stars)
   // Eased only where someone can see it: a covered screen takes the new
-  // weather at once rather than redrawing for half a minute to get there.
+  // weather at once rather than redrawing for half a minute to get there,
+  // and an ease under way when it is covered jumps to its end (settleLevels).
   Behavior on rainLevel { enabled: !root.paused; NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
   Behavior on snowLevel { enabled: !root.paused; NumberAnimation { duration: 20000; easing.type: Easing.InOutSine } }
   Behavior on fogLevel { enabled: !root.paused; NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
   Behavior on starLevel { enabled: !root.paused; NumberAnimation { duration: 30000; easing.type: Easing.InOutSine } }
+
+  // Writing a level while its Behavior is off stops the ease and sets the
+  // end value. Called once the Behaviors have seen the pause.
+  function settleLevels() {
+    if (!paused) return
+    rainLevel = Qt.binding(function () { return root.clamp01(root.rain) })
+    snowLevel = Qt.binding(function () { return root.clamp01(root.snow) })
+    fogLevel = Qt.binding(function () { return root.clamp01(root.fog) })
+    starLevel = Qt.binding(function () { return root.clamp01(root.stars) })
+  }
 
   readonly property real light: clamp01(daylight)
   readonly property real windLevel: Math.max(-1, Math.min(1, Number(wind) || 0))
@@ -411,7 +422,10 @@ Item {
   readonly property real rainRate: Math.min(1, rainLevel * 8) * (0.25 + 0.75 * rainLevel)
 
   // When the rain stops, the streaks in the air finish their fall (under two
-  // seconds) instead of vanishing mid-air.
+  // seconds) instead of vanishing mid-air. Under a window, whatever is still
+  // in the air once it goes finishes its fall then (onPausedChanged); a
+  // system that stops while frozen would leave its last streaks drawn, so
+  // the painters show only while it runs.
   readonly property bool raining: rainLevel > 0.002
   onRainingChanged: if (!raining) rainLinger.restart()
   Timer { id: rainLinger; interval: 3000 }
@@ -430,6 +444,7 @@ Item {
 
   ImageParticle {
     system: rainSystem
+    visible: rainSystem.running
     groups: ["rainFar"]
     source: "../assets/rain.png"
     color: root.withAlpha(root.rainColor, 0.26)
@@ -439,6 +454,7 @@ Item {
   }
   ImageParticle {
     system: rainSystem
+    visible: rainSystem.running
     groups: ["rainMid"]
     source: "../assets/rain.png"
     color: root.withAlpha(root.rainColor, 0.28)
@@ -448,6 +464,7 @@ Item {
   }
   ImageParticle {
     system: rainSystem
+    visible: rainSystem.running
     groups: ["rainNear"]
     source: "../assets/rain.png"
     color: root.withAlpha(root.rainColor, 0.17)
@@ -517,7 +534,8 @@ Item {
   readonly property real drift: windLevel * 55 * unit
 
   // When the snow stops, the flakes in the air fall out of the picture (the
-  // far ones take about half a minute) instead of vanishing all at once.
+  // far ones take about half a minute) instead of vanishing all at once;
+  // under a window, once it goes, as the rain does.
   readonly property bool snowing: snowLevel > 0.002
   onSnowingChanged: if (!snowing) snowLinger.restart()
   Timer { id: snowLinger; interval: 36000 }
@@ -533,6 +551,7 @@ Item {
 
   ImageParticle {
     system: snowSystem
+    visible: snowSystem.running
     groups: ["snowFar"]
     source: "../assets/flake.png"
     color: root.withAlpha(root.snowColor, 0.7)
@@ -540,6 +559,7 @@ Item {
   }
   ImageParticle {
     system: snowSystem
+    visible: snowSystem.running
     groups: ["snowMid"]
     source: "../assets/flake.png"
     color: root.withAlpha(root.snowColor, 0.9)
@@ -547,6 +567,7 @@ Item {
   }
   ImageParticle {
     system: snowSystem
+    visible: snowSystem.running
     groups: ["snowNear"]
     source: "../assets/flake.png"
     color: root.withAlpha(root.snowColor, 0.22)
@@ -686,5 +707,15 @@ Item {
     flashes.start()
   }
 
-  onPausedChanged: if (paused && flashes.running) { flashes.stop(); root.flash = 0 }
+  onPausedChanged: {
+    if (paused) {
+      if (flashes.running) { flashes.stop(); root.flash = 0 }
+      Qt.callLater(settleLevels)
+    } else {
+      // What was still in the air when the weather stopped under a window
+      // finishes its fall now, in view.
+      if (!raining && rainSystem.running) rainLinger.restart()
+      if (!snowing && snowSystem.running) snowLinger.restart()
+    }
+  }
 }

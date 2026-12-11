@@ -47,9 +47,10 @@ window rather than a wallpaper — worth a spare monitor.
   instead (looked up once with Open-Meteo's geocoder and cached; add the region,
   `"Englewood, NJ"`, to tell same-named places apart), and
   `sceneLocation "39.74,-104.99"` uses coordinates (`39.74 -104.99`,
-  `39.74°N 104.99°W` and Wikipedia's `39°44′21″N 104°59′05″W` work too;
-  coordinates are never sent to the geocoder, and a postcode is looked up
-  like a place).
+  `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, Wikipedia's
+  `39°44′21″N 104°59′05″W` and a map's `39°44'21.1"N 104°59'05.1"W` work
+  too; anything that looks like coordinates is never sent to the geocoder,
+  even when it cannot be read, and a postcode is looked up like a place).
 - **The light** comes from the sun's real position, computed on your machine
   from the NOAA solar equations: morning and afternoon light, golden hour, the
   blue hours, night. **The weather** comes from [Open-Meteo](https://open-meteo.com/):
@@ -278,7 +279,7 @@ modified.
 | `lockScreen` | `false` | Add the "Bing" design to Lock Screen Explorer and switch to it (see [Lock screen](#lock-screen)) |
 | `scene` | `true` | The [living scene](#living-scene): relight the wallpaper every hour for the sun and the weather. `false` puts the original picture back |
 | `sceneClock` | `here` | Whose time and weather: `here` (yours) or `scene` (the picture's own place) |
-| `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no double quotes, `$`, backticks, backslashes or control characters. Set it from the terminal; the panel shows it |
+| `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
 | `sceneEngine` | `auto` | `auto`: AI keyframes when an image key is stored, else the local engine. `local`: never call an AI service |
 | `sceneLayer` | `true` | The living layer over the wallpaper: motion, weather effects and caption |
 | `sceneMotion` | `true` | The layer shows the picture itself with a slow drift and long crossfades (opaque). `false`: a transparent overlay of weather and caption only |
@@ -336,17 +337,19 @@ cannot hold up a new picture or the theme. After a refresh the service starts
 script starts nothing new after about seven minutes and cuts any request off
 at nine, so a paid image is never killed halfway through being saved): it
 asks Claude for the scene bible if there is none yet, then paints the keyframes
-the rest of the picture's day needs — this hour's part of the day and sky first,
+the rest of the picture's day needs (for a new picture both wait, up to three
+hours, for Bing's story of it: the keyframes are painted once and follow the
+bible) — this hour's part of the day and sky first,
 then one for each later part of the day, with the sky the forecast gives most
 often then. Every hour shows the nearest keyframe graded to the exact height of
 the sun; anything not painted yet is relit locally. A picture the image model
 declines, or a frame the critic sends back twice, stays local for that part of
 the day. A rejected key or a spent quota pauses that provider until tomorrow
 (the panel says why); storing a new key lifts the pause. A request that never
-reached the provider (you are offline) or that it failed itself (a server
-error) costs nothing and is tried again an hour later. Changing a setting
-while a pass runs (the scene or the AI off, another provider, a lower limit)
-takes effect before its next upload.
+reached the provider (you are offline, or the upload was cut off) or that it
+failed itself (a server error) costs nothing and is tried again an hour later.
+Changing a setting while a pass runs (the scene or the AI off, another
+provider, a lower limit) takes effect before its next upload.
 
 **What it costs.** You pay the providers directly, at their prices (these are
 December 2026 list prices; check their pricing pages):
@@ -361,7 +364,7 @@ December 2026 list prices; check their pricing pages):
 - OpenAI: billed per image by OpenAI.
 - `aiDailyLimit` (12 by default) caps image generations per day, retries
   included (every request the provider answered counts, whether or not a
-  frame came of it, and so does one it had in full but did not answer in
+  frame came of it, and so does one sent in full that it did not answer in
   time, since it may still finish and bill it), so the worst day is known in
   advance. `sceneEngine=local` switches
   all AI off without removing your keys; `aiProvider=off` stops the painting
@@ -384,7 +387,8 @@ What the living scene sends, and to whom:
   up the same way.)
 - **Bing** (`www.bing.com/hp/api/model`): once a day per region, for the
   picture's headline, story and coordinates (once an hour while today's
-  entry is missing there; never for a picture older than the week it keeps).
+  entry is missing there; for a picture older than the week it keeps, once at
+  most, and not at all when the last copy already starts after it).
 - **The AI provider you chose**, and only with a key stored: today's picture
   (scaled to at most 2048 pixels) and Bing's caption for it (title, headline,
   story, credit, place) go to Anthropic for the scene bible; the picture and a

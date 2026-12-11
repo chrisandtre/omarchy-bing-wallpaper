@@ -267,12 +267,14 @@ ai_set_key gemini <<<"AIzaSyTESTKEYabcdefghijklmnop" 2>/dev/null
 RELIGHT_LOG="$T/relight-calls"
 ai_relight() {
   echo "$3" >>"$RELIGHT_LOG"
-  AI_ANSWERED=${STUB_ANSWERED:-1} AI_FAIL_KIND=${STUB_KIND:-error} AI_ERROR=stub
+  AI_ANSWERED=${STUB_ANSWERED:-1} AI_SPENT=${STUB_SPENT:-${STUB_ANSWERED:-1}} AI_FAIL_KIND=${STUB_KIND:-error} AI_ERROR=stub
   [[ ${STUB_OK:-0} == 1 ]] && magick -size 1920x1080 xc:'#556677' "$5"
   [[ -n ${STUB_THEN:-} ]] && eval "$STUB_THEN"
   [[ ${STUB_OK:-0} == 1 ]]
 }
+relight_stub=$(declare -f ai_relight)
 relights() { if [[ -f $RELIGHT_LOG ]]; then wc -l <"$RELIGHT_LOG" | tr -d ' '; else echo 0; fi; }
+bibles() { if [[ -f $BIBLE_CALLS ]]; then wc -l <"$BIBLE_CALLS" | tr -d ' '; else echo 0; fi; }
 images() { scene_ai_usage | "$JQ" -r '.images // 0'; }
 scene_sync --at "$NOW"
 t_eq "with an image key and frames to paint, the AI pass is wanted" "true|gemini" "$(scene '[.wantsAhead, .ai.provider] | map(tostring) | join("|")')"
@@ -286,11 +288,15 @@ t_eq "... so the next pass sends nothing" 1 "$(relights)"
 STUB_ANSWERED=1 scene_ahead >/dev/null 2>&1
 t_eq "a refused request counts against the budget" 1 "$(images)"
 "$JQ" -c 'del(.["retry-gemini"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
+STUB_ANSWERED=0 STUB_SPENT=1 scene_ahead >/dev/null 2>&1
+t_eq "one sent in full with no reply in time counts too (the provider may bill it)" 2 "$(images)"
+t_eq "... and the provider is left alone for an hour" "" "$(scene_ai_provider)"
+"$JQ" -c 'del(.["retry-gemini"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
 # The scene's AI turned off while the pass paints: nothing more is sent.
 n=$(relights)
 STUB_OK=1 STUB_THEN='setting sceneEngine local' scene_ahead >/dev/null 2>&1
 t_eq "sceneEngine=local set during the pass stops it after the frame in hand" "$(( n + 1 ))" "$(relights)"
-t_eq "... which counts once" 2 "$(images)"
+t_eq "... which counts once" 3 "$(images)"
 setting sceneEngine auto
 # The critic sends the first try back, and meanwhile the user turns the AI or
 # the scene off, or lowers the limit: no second upload, and no critic call
@@ -368,22 +374,47 @@ scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "a picture without a story clears the last one's" "|||" \
   "$(state_get headline)|$(state_get lat)|$(state_get lon)|$(state_get mapPlace)"
 t_eq "... and asks again later (no storyFor yet)" "" "$(state_get storyFor)"
-# The scene bible is written once: it waits for the story, for a while.
+# The scene bible is written once: it waits for the story, for a while, and
+# the keyframes (painted once, following it) wait with it.
 ai_set_key anthropic <<<"sk-ant-api03-TESTKEYabcdefghijkl" 2>/dev/null
+ai_set_key gemini <<<"AIzaSyTESTKEYabcdefghijklmnop" 2>/dev/null
+setting aiDailyLimit 48
+eval "$relight_stub"
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "... and the scene bible waits for it" false "$(scene .wantsAhead)"
+picdir2="$STATE_DIR/scene/20261211-en-US-Other"
+rm -f "$RELIGHT_LOG" "$BIBLE_CALLS"
+STUB_OK=1 scene_ahead >/dev/null 2>&1
+t_eq "... and so do the keyframes, even with an image key" "0 0" "$(relights) $(bibles)"
+t_eq "... nothing painted for the picture yet" "" "$(cd "$picdir2" && ls key-*.jpg 2>/dev/null)"
 write_state storyClearedAt="$(( NOW - 10800 ))"
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "... but not past three hours" true "$(scene .wantsAhead)"
-rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic"
+# The stub bible fails as answered: final, and the keyframes go ahead.
+STUB_OK=1 scene_ahead >/dev/null 2>&1
+t_eq "... then the bible is asked for first" 1 "$(bibles)"
+t_eq "... and the keyframes follow" "3 key-dawn-clear.jpg key-night-overcast.jpg key-sunrise-clear.jpg" "$(relights) $(cd "$picdir2" && echo key-*.jpg)"
+# Claude unreachable holds no keyframe back: they go ahead without the bible.
+rm -f "$picdir2"/key-*.jpg "$picdir2/bible.failed" "$RELIGHT_LOG"
+scene_ai_wait anthropic
+STUB_OK=1 scene_ahead >/dev/null 2>&1
+t_ok "with Claude left alone for an hour, keyframes are still painted" test "$(relights)" -gt 0
+"$JQ" -c 'del(.["retry-anthropic"])' "$SCENE_USAGE" >"$T/usage.json" && mv "$T/usage.json" "$SCENE_USAGE"
+unset -f ai_relight
+rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic" "$CONFIG_HOME/bing-wallpaper/keys/gemini"
+setting aiDailyLimit 12
 # A picture older than Bing's homepage week will never get one: settled.
 pic3="$BACKGROUNDS_DIR/2026-12-01-Old-en-US.jpg"
 cp "$pic" "$pic3"
+# The last request for the model was over an hour ago, so one would be
+# allowed; the cached copy already says the day is gone.
+touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/model-en-US.json.attempt"
 n=$(grep -c 'hp/api/model' "$T/fetches")
 write_state image="$pic3" imageId=20261201-en-US-Old
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "a picture older than Bing's week is settled without a story" "20261201-en-US-Old|" \
   "$(state_get storyFor)|$(state_get headline)"
+t_eq "... without asking Bing" "$n" "$(grep -c 'hp/api/model' "$T/fetches")"
 scene_sync --at "$NOW" >/dev/null 2>&1
 t_eq "... and not asked about again" "$n" "$(grep -c 'hp/api/model' "$T/fetches")"
 # The scene switched on after a picture arrived: the story still comes.

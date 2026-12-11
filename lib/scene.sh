@@ -131,7 +131,9 @@ scene_ensure_story() {
   fi
   market=$(state_get market)
   [[ -n $market ]] || return "$changed"
-  if scene_update_story "$market" "${id%%-*}" || scene_story_gone "$market" "${id%%-*}"; then
+  # A cached model that already starts after the picture's day settles it
+  # without asking Bing.
+  if scene_story_gone "$market" "${id%%-*}" || scene_update_story "$market" "${id%%-*}"; then
     write_state storyFor="$id"
     changed=0
   fi
@@ -453,8 +455,9 @@ scene_make_keyframe() {
     ai_prompt "$PIC_DIR/bible.json" "$anchor" "$class" "$season" "$PIC_TITLE" "${PIC_PLACE:-$PIC_COPYRIGHT}" "$hint" "$prompt" || break
     log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
     if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
-      # Only an answer counts against the day's budget (see AI_ANSWERED).
-      (( AI_ANSWERED )) && scene_ai_count images
+      # Only a request that may have cost something counts against the
+      # day's budget (see AI_SPENT).
+      (( AI_SPENT )) && scene_ai_count images
       case "$AI_FAIL_KIND" in
         blocked) : >"$PIC_DIR/key-$anchor-$class.failed"; scene_ai_note lastError "$AI_ERROR" ;;
         auth) scene_ai_note "paused-$provider" "the $provider key was rejected"; scene_ai_note lastError "the $provider key was rejected" ;;
@@ -667,9 +670,10 @@ scene_sync() {
   fi
 
   # The AI pass is asked for only when it has something to do: a bible to
-  # write or a keyframe still to paint today.
+  # write or a keyframe still to paint today (and free to be painted).
   provider=$(scene_ai_provider)
-  if scene_wants_bible || { [[ -n $provider ]] && [[ -n $(scene_plan "$at" | "$HEAD" -1) ]]; }; then
+  if scene_wants_bible ||
+     { [[ -n $provider ]] && ! scene_keyframes_wait && [[ -n $(scene_plan "$at" | "$HEAD" -1) ]]; }; then
     want_ahead=true
   fi
   scene_write_json "$frame" "$live" "$at" "$(scene_ai_state "$provider")" "$want_ahead"
@@ -678,12 +682,24 @@ scene_sync() {
   return 0
 }
 
-# Whether the AI pass still owes this picture a scene bible. sceneEngine=local
-# keeps everything on this computer; aiProvider=off still allows Claude.
-scene_wants_bible() {
+# Whether this picture is still owed a scene bible, now or later.
+# sceneEngine=local keeps everything on this computer; aiProvider=off still
+# allows Claude.
+scene_bible_due() {
   [[ ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
-    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]] && ! scene_ai_waiting anthropic &&
-    scene_story_settled
+    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]]
+}
+
+# Whether the AI pass should ask for the bible now.
+scene_wants_bible() {
+  scene_bible_due && ! scene_ai_waiting anthropic && scene_story_settled
+}
+
+# Keyframes follow the bible and are painted once a day: while the bible
+# waits for Bing's story, so do they. (Claude being unreachable holds nothing
+# back: the keyframes go ahead without it.)
+scene_keyframes_wait() {
+  scene_bible_due && ! scene_story_settled
 }
 
 # The AI pass: the scene bible, then keyframes for this hour and the rest of
@@ -713,7 +729,7 @@ scene_ahead() {
     if ! ai_bible "$PIC_IMAGE" "$PIC_DIR/bible.json" "${SETTINGS[aiClaudeModel]}" "$PIC_TITLE" "$PIC_HEADLINE" \
          "$PIC_DESC" "$PIC_COPYRIGHT" "$PIC_PLACE" "$(scene_shot)"; then
       # A real answer that was no use is final for this picture; no answer
-      # at all (offline, a server error) is tried again in an hour.
+      # (offline, a server error, no reply in time) is tried again in an hour.
       if (( AI_ANSWERED )); then : >"$PIC_DIR/bible.failed"; else scene_ai_wait anthropic; fi
       scene_ai_note lastError "Claude: ${AI_ERROR:-no answer}"
     fi
@@ -726,6 +742,7 @@ scene_ahead() {
     scene_enabled || break
     provider=$(scene_ai_provider)
     [[ -n $provider ]] || break
+    scene_keyframes_wait && break
     line=$(scene_plan "$(now_epoch)" | "$HEAD" -1)
     [[ -n $line ]] || break
     read -r anchor class t _ <<<"$line"

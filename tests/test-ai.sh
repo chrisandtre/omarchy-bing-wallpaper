@@ -147,13 +147,33 @@ t_eq "a server that stays down is a passing failure (kind error, retried twice)"
 t_eq "... and no answer: it costs nothing" 0 "$AI_ANSWERED"
 echo upload >"$MOCK_DIR/gemini.timeout.12"
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
-t_eq "a request cut off after it went out is a failure, sent once" "1 12" "$rc $(cat "$MOCK_DIR/gemini.count")"
-t_eq "... and counts (the provider may finish and bill it)" 1 "$AI_ANSWERED"
+t_eq "a request that went out in full and got no reply in time is a failure, sent once" "1 12" "$rc $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... that may have cost something (the provider may finish and bill it), though nothing answered" \
+  "1 0 no reply in time" "$AI_SPENT $AI_ANSWERED $AI_ERROR"
 for n in 13 14 15; do echo connect >"$MOCK_DIR/gemini.timeout.$n"; done
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
 t_eq "no connection at all is retried twice" "1 15" "$rc $(cat "$MOCK_DIR/gemini.count")"
-t_eq "... and costs nothing" 0 "$AI_ANSWERED"
+t_eq "... and costs nothing" "0 0" "$AI_SPENT $AI_ANSWERED"
+for n in 16 17 18; do echo partial >"$MOCK_DIR/gemini.timeout.$n"; done
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "a request cut off on the way out never reached the provider: retried twice" "1 18" "$rc $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and costs nothing" "0 0" "$AI_SPENT $AI_ANSWERED"
+# Behind an HTTPS proxy the header dump starts with the proxy's own "200".
+touch "$MOCK_DIR/gemini.proxy"
+for n in 19 20 21; do echo connect >"$MOCK_DIR/gemini.timeout.$n"; done
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "behind a proxy, no reply is still no reply (the proxy's 200 is not the provider's)" "1 0 21" "$rc $AI_HTTP $(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and costs nothing" "0 0" "$AI_SPENT $AI_ANSWERED"
+cp "$MOCK_DIR/gemini.body.1" "$MOCK_DIR/gemini.body.22"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "... while a real reply through it is an answer" "0 200 1 1" "$rc $AI_HTTP $AI_SPENT $AI_ANSWERED"
+rm -f "$MOCK_DIR/gemini.proxy"
 t_ok "ai_http asks curl for the bytes it sent" grep -qF "size_upload" "$MOCK_DIR/argv.log"
+t_ok "... and for the provider's status" grep -qF "response_code" "$MOCK_DIR/argv.log"
+printf 'abcdef' >"$T/six"
+t_eq "ai_body_bytes: a --data-binary file" 6 "$(ai_body_bytes --data-binary @"$T/six")"
+t_eq "ai_body_bytes: form files and values" 13 "$(ai_body_bytes -F "a=@$T/six;type=image/jpeg" -F "p=<$T/six" -F n=1 -F x=)"
+t_eq "ai_body_bytes: no body" 0 "$(ai_body_bytes)"
 
 # ----------------------------------------------------------------- OpenAI
 
@@ -167,6 +187,14 @@ echo '{"error":{"code":"moderation_blocked","message":"blocked"}}' >"$MOCK_DIR/o
 ai_relight openai m "$img" "$T/p1.txt" "$T/key9.jpg" 1920; rc=$?
 t_eq "a moderation block is a failure" 1 "$rc"
 t_eq "... of kind blocked" blocked "$AI_FAIL_KIND"
+echo upload >"$MOCK_DIR/openai.timeout.3"
+ai_relight openai m "$img" "$T/p1.txt" "$T/key9.jpg" 1920; rc=$?
+t_eq "a form upload sent in full with no reply in time is sent once" "1 3" "$rc $(cat "$MOCK_DIR/openai.count")"
+t_eq "... and may have cost something" "1 0" "$AI_SPENT $AI_ANSWERED"
+for n in 4 5 6; do echo partial >"$MOCK_DIR/openai.timeout.$n"; done
+ai_relight openai m "$img" "$T/p1.txt" "$T/key9.jpg" 1920; rc=$?
+t_eq "a form upload cut off on the way out is retried twice" "1 6" "$rc $(cat "$MOCK_DIR/openai.count")"
+t_eq "... and costs nothing" "0 0" "$AI_SPENT $AI_ANSWERED"
 
 # ----------------------------------------------------------------- critic
 
@@ -178,6 +206,13 @@ t_eq "the critic rejects a moved composition" 1 "$rc"
 t_eq "... with its hint" "Keep the left tower" "$h"
 t_ok "the critic caches the bible and thinks little" \
   "$JQ" -e '.messages[0].content[1].cache_control.type == "ephemeral" and .output_config.effort == "low"' "$MOCK_DIR/claude.req.7.json"
+# Claude had the whole request and did not reply in time: not sent again, but
+# not an answer either, so the scene bible is asked for again later.
+n=$(cat "$MOCK_DIR/claude.count")
+echo upload >"$MOCK_DIR/claude.timeout.$(( n + 1 ))"
+ai_bible "$img" "$T/bible5.json" m t h d c p day; rc=$?
+t_eq "no reply from Claude in time: a failure, sent once" "1 $(( n + 1 ))" "$rc $(cat "$MOCK_DIR/claude.count")"
+t_eq "... that is not an answer" "0 1" "$AI_ANSWERED $AI_SPENT"
 t_ok "still no key on any command line" bash -c "$NO_KEYS_IN_ARGV"
 t_eq "every private scratch directory is removed" "" "$(ls -A "$XDG_RUNTIME_DIR")"
 # What a killed pass leaves behind: found by the process id in the name.
@@ -207,7 +242,7 @@ t_ok "ai_remove_key" ai_remove_key gemini
 t_not "... and the key is gone" ai_has_key gemini
 ai_relight gemini m "$img" "$T/p1.txt" "$T/key10.jpg" 1920; rc=$?
 t_eq "no key, no request: kind auth" "1 auth" "$rc $AI_FAIL_KIND"
-t_eq "... and nothing was sent" 15 "$(cat "$MOCK_DIR/gemini.count")"
+t_eq "... and nothing was sent" 22 "$(cat "$MOCK_DIR/gemini.count")"
 
 # ------------------------------------------------------- the pass's deadline
 

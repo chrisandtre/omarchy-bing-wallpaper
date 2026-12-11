@@ -266,7 +266,10 @@ for AWK in "${AWKS[@]}"; do
   scene_resolve_location
   t_eq "$tag scene_resolve_location: the README's form, 39.74,-104.99" "39.74 -104.99 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
   for form in "39.74 -104.99" "+39.74; -104.99" "39.74°N, 104.99°W" "39.74 N 104.99 W" "39.74n,104.99w" \
-              "39.74º N 104.99º W" "N 39.74 W 104.99" "lat 39.74 lon -104.99" "104.99W 39.74N"; do
+              "39.74º N 104.99º W" "N 39.74 W 104.99" "lat 39.74 lon -104.99" "104.99W 39.74N" \
+              "(39.74, -104.99)" "39.74 / -104.99" "39.74 North, 104.99 West" "Lat: 39.74, Lon: -104.99" \
+              "lat=39.74 lon=-104.99" "Latitude: 39.74 Longitude: -104.99" "lon -104.99 lat 39.74" \
+              "lng -104.99, lat 39.74" "+39.74-104.99" "+39.74-104.99/" "39.74-104.99" "39.74, −104.99"; do
     t_eq "$tag scene_parse_coords: $form" "39.74 -104.99" "$(scene_parse_coords "$form")"
   done
   t_eq "$tag scene_parse_coords: the southern and eastern hemispheres" "-33.87 151.21" "$(scene_parse_coords "33.87°S 151.21°E")"
@@ -275,11 +278,20 @@ for AWK in "${AWKS[@]}"; do
   t_eq "$tag scene_parse_coords: $dms" "40.44611 -79.98222" "$(scene_parse_coords "$dms")"
   t_eq "$tag scene_parse_coords: 39°44'21''N 104°59'05''W" "39.73917 -104.98472" "$(scene_parse_coords "39°44'21''N 104°59'05''W")"
   t_eq "$tag scene_parse_coords: 39°44'N 104°59'W" "39.73333 -104.98333" "$(scene_parse_coords "39°44'N 104°59'W")"
+  # Curly quotes (a phone's keyboard: ’ and ”, spelled in bytes here),
+  # doubled primes, and a map's own form.
+  rsq=$'\xe2\x80\x99' rdq=$'\xe2\x80\x9d'
+  for dms in "39°44${rsq}21${rdq}N 104°59${rsq}05${rdq}W" '39°44′21′′N 104°59′05′′W' "39°44'21\"N 104°59'05\"W"; do
+    t_eq "$tag scene_parse_coords: $dms" "39.73917 -104.98472" "$(scene_parse_coords "$dms")"
+  done
+  t_eq "$tag scene_parse_coords: decimal seconds" "39.73919 -104.99031" "$(scene_parse_coords "39°44'21.1''N 104°59'25.1''W")"
   for form in "39.7410" "39.74 -104.99 7" "-39.74 N 104.99 W" "95.1, 10" "Englewood, CO" "" "39°61′N 104°W" \
-              "39.74E 104.99E" "N39.74 W104.99 E"; do
+              "39.74E 104.99E" "N39.74 W104.99 E" "lat 39.74 lat 104.99" "lon 10 lon 20" "lat 39.74 W 104.99 N" \
+              "39.74 - 104.99" "+394421-1045903" "Denver 39.74 -104.99"; do
     t_not "$tag scene_parse_coords: not coordinates: '$form'" scene_parse_coords "$form"
   done
-  for form in "39.7410 -104.9903 55" '40°26′46″N 79°58′56″X' "lat 39.74"; do
+  for form in "39.7410 -104.9903 55" '40°26′46″N 79°58′56″X' "lat 39.74" "+394421-1045903" "39.7410" \
+              "39.74 - 104.99" "Denver 39.74 -104.99" "Lat: 39.7392 Lon: -104.9903 Long: 5"; do
     n=$(fetches)
     SETTINGS[sceneLocation]=$form
     scene_resolve_location
@@ -289,13 +301,28 @@ for AWK in "${AWKS[@]}"; do
   t_ok "$tag scene_coords_like: Sydney's" scene_coords_like "33.87°S 151.21°E"
   t_ok "$tag scene_coords_like: two bare numbers" scene_coords_like "39.7410 -104.9903 55"
   t_ok "$tag scene_coords_like: a degree mark among words" scene_coords_like "Denver 39°44′N"
-  for form in "Sewanee" "Area 51, NV" "80202" "10115" "SW1" "NE1 4ST" "75001 Paris" "L'Aquila" "Long Beach 90802" "Lone Pine"; do
+  for form in "+39.7392-104.9903" "+394421-1045903" "39.74-104.99" "39.7410" "(39.7392, -104.9903)" \
+              "Lat: 39.7392 Lon: -104.9903" "39 -104" "39 104" "39N 104W" "lat 39"; do
+    t_ok "$tag scene_coords_like: '$form'" scene_coords_like "$form"
+  done
+  for form in "Sewanee" "Area 51, NV" "80202" "10115" "SW1" "NE1 4ST" "75001 Paris" "L'Aquila" "Long Beach 90802" "Lone Pine" \
+              "80202-1234" "30-001" "060-0001" "01310-100" "SE11 5EW" "E14 5NS" "N1 1NE" "W1 1SE" "N16" "114 55" \
+              "110 001" "040 01" "64140 Lons" "78980 Longnes" "West End 2" "2 West" "Westbury" "St. John's" "Saint-Étienne"; do
     t_not "$tag scene_coords_like: a place or a postcode: '$form'" scene_coords_like "$form"
   done
   n=$(fetches)
   SETTINGS[sceneLocation]=80202
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a postcode is looked up like a place" "$(( n + 1 )) geocode" "$(fetches) $LOC_SOURCE"
+  for form in "SE11 5EW" "114 55" "64140 Lons"; do
+    n=$(fetches)
+    SETTINGS[sceneLocation]=$form
+    scene_resolve_location
+    t_eq "$tag scene_resolve_location: '$form' is asked for too" "$(( n + 1 ))" "$(fetches)"
+  done
+  SETTINGS[sceneLocation]="lon -74.006 lat 40.7128"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: labels say which number is which" "40.7128 -74.006 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
   SETTINGS[sceneLocation]="Englewood, CO"
   scene_resolve_location
   t_eq "$tag scene_resolve_location: a place name is geocoded" "39.64777 -104.98776 geocode Englewood, Colorado" "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_NAME"

@@ -228,6 +228,13 @@ setting_entry() {
   ' "$SHELL_JSON" 2>/dev/null || echo '{}'
 }
 
+# Seconds written with a double quote, as a map shows them (39°44'21.1"N),
+# are kept as '': a double quote is never allowed in a setting. Sets REPLY.
+setting_input() {
+  REPLY=$2
+  if [[ $1 == sceneLocation ]]; then REPLY=${REPLY//\"/\'\'}; fi
+}
+
 load_settings() {
   local entry key env_key value
   entry=$(setting_entry)
@@ -241,6 +248,7 @@ load_settings() {
       value="${!env_key}"
     fi
     value="${value:-${DEFAULTS[$key]}}"
+    setting_input "$key" "$value"; value=$REPLY
     # A value the setter would refuse (a hand edit of shell.json, a stray
     # environment variable) is not passed on; the default stands in for it.
     valid_setting_value "$key" "$value" || value="${DEFAULTS[$key]}"
@@ -305,6 +313,7 @@ valid_setting_value() {
 set_setting() {
   local key="$1" value="$2" tmp jq_value
   [[ -n ${DEFAULTS[$key]+_} ]] || fail "unknown setting '$key' (known: ${!DEFAULTS[*]})"
+  setting_input "$key" "$value"; value=$REPLY
   valid_setting_value "$key" "$value" || fail "invalid value '$value' for $key"
   [[ -f $SHELL_JSON ]] || fail "$SHELL_JSON does not exist; enable the plugin first"
 
