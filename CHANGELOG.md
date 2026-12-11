@@ -4,6 +4,103 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+
+- **Living scene.** Today's picture now lives through the day. Every hour the
+  wallpaper is re-rendered for where the sun is and what the weather is doing:
+  at your place by default (`sceneClock=here`), or at the picture's own
+  (`sceneClock=scene`). A harbour photographed at noon turns gold at your
+  sunset, blue at dusk and dark under stars at night, and greys over when it
+  rains outside. The sun is computed locally from the NOAA solar equations
+  (`lib/sun.awk`); the weather comes from Open-Meteo, for coordinates rounded
+  to two decimals, about once an hour. "Here" is your time zone's principal
+  city out of the box, found without a network request; `sceneLocation` takes
+  a place name (looked up once with Open-Meteo's geocoder) or `lat,lon`
+  instead. On by default; `scene=false` puts the original picture back. The
+  theme keeps the original picture's palette.
+- **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
+  upload. A light model for the sun's height grades exposure, colour and
+  saturation; where the picture has a sky it gets a new one that keeps the
+  photograph's own clouds, generated cloud cover, a low sun's glow and stars,
+  then fog, rain or snow. It grades rather than invents: it cannot switch on a
+  city's lights or turn a night photograph into day.
+- **Optional AI keyframes**, with your own keys. Claude studies each picture
+  once and writes a scene bible (what must never change, which lights come on
+  after dark, how the place looks in fog or snow, a caption for each time of
+  day), then checks every painted keyframe against the original and sends a
+  bad one back once. Gemini or OpenAI repaints the picture for each part of the
+  day and each sky the forecast brings; every hour shows the nearest keyframe
+  graded to the exact height of the sun. The AI pass runs as its own job
+  (`bing-wallpaper scene --ahead`, ten-minute deadline), never inside a
+  refresh, and within `aiDailyLimit` image generations a day (12 by default).
+  A rejected key or a spent quota pauses that provider for the day; whatever
+  is not painted is relit locally. `sceneEngine=local` keeps everything local.
+- **Living layer.** A click-through window per screen on the Bottom layer,
+  above Omarchy's wallpaper and below every window, shows the hour's frame with
+  a slow drift and eight-second crossfades between hours, with rain that leans
+  in the wind, snow, fog banks, lightning and twinkling stars kept to the sky,
+  and a quiet caption with the place, the time and the weather (`sceneLayer`,
+  `sceneMotion`, `sceneCaption`). It pauses whenever a window, a fullscreen app
+  or a special workspace covers it, and steps aside when the wallpaper on
+  screen is not the scene's. `sceneMotion=false` makes it a transparent
+  weather-only overlay.
+- **Through the day** in the panel: the frame on screen, the sun and weather
+  in a line with the Open-Meteo credit, a filmstrip of today's hourly frames,
+  and which engine painted them. New controls for the living scene, its clock,
+  units, motion, weather layer, caption, engine, AI provider and critic; the
+  location is shown with a hint for setting it.
+- Commands: `bing-wallpaper scene [--ahead] [--at EPOCH]`, `bing-wallpaper day
+  [--sky S] [FILE]` (today hour by hour as a contact sheet), and
+  `bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]` (the key is read
+  from stdin) with `ai-key status`. IPC: `scene` and `ahead`.
+- Settings: `scene`, `sceneClock`, `sceneLocation`, `sceneEngine`,
+  `sceneLayer`, `sceneMotion`, `sceneCaption`, `units`, `aiProvider`,
+  `aiModel`, `aiClaudeModel`, `aiCritic`, `aiDailyLimit`.
+- Tests: `tests/run.sh` checks the sun against reference ephemerides, the
+  weather codes, geocoding and forecasts from fixtures, the AI clients against
+  a mock `curl`, the relighting engine, settings validation, and the README
+  against the code, without network or keys. CI runs them under gawk and
+  mawk on a pinned Ubuntu 24.04 runner, and ShellCheck now covers `lib/` and
+  `tests/` too.
+
+### Changed
+
+- The service also checks every minute whether the hour has turned (a resume
+  from suspend included) and refreshes the scene when it has.
+- The lock screen's caption also shows over the hourly frame.
+- New network hosts, all https-only with size-capped responses:
+  `www.bing.com/hp/api/model` once a day for the picture's story and
+  coordinates; `api.open-meteo.com` and `geocoding-api.open-meteo.com` while
+  the scene is on; and only with a key stored, `api.anthropic.com`,
+  `generativelanguage.googleapis.com` and `api.openai.com`. The README's
+  Privacy section lists what goes where.
+- The manifest description mentions the living scene.
+- An untouched copy of the lock screen design is refreshed on the next tick
+  after an upgrade, not with the next day's picture.
+- `help` and `fetch --help` print the whole usage block again, however long it
+  grows.
+
+### Fixed
+
+- Settings switched off in `shell.json` (`false`) were read back as their
+  defaults, so for example `applyTheme=false` and `notify=false` did nothing;
+  `bing-wallpaper status` and the archive had the same problem with false
+  values.
+
+### Security
+
+- API keys live one per file in `~/.config/bing-wallpaper/keys/` (directory
+  0700, files 0600, symlinks and other owners' files ignored), never in
+  `shell.json` and never on a command line: `curl` reads the auth header from a
+  0600 file and request bodies from files, so neither a key nor the picture
+  appears in `ps`. Claude's answers are cut to a fixed schema and lengths
+  before they reach a prompt or the screen, and everything from Bing, the
+  weather service or a model is shown as plain text.
+- `awk` joins the tools resolved to an absolute path, and the script runs with
+  `LC_NUMERIC=C` so fractions keep their decimal point in every locale.
+
 ## [0.7.0] - 2026-10-16
 
 ### Added

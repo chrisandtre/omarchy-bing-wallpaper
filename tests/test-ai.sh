@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# lib/ai.sh against a mock curl (tests/fixtures/mockcurl): key storage, the
+# Claude scene bible and critic, Gemini and OpenAI keyframes, retries, limits
+# and failure kinds -- and that no key ever reaches a command line. No
+# network, and every key here is fake.
+
+# shellcheck source=tests/helpers.sh
+source "$(dirname "$0")/helpers.sh"
+
+t_tmpdir; T=$T_TMP
+
+# --- the environment bin/bing-wallpaper gives the library
+# shellcheck disable=SC2034  # read by lib/ai.sh
+PLUGIN_ROOT=$ROOT
+# shellcheck disable=SC2034
+JQ=$(command -v jq) HEAD=$(command -v head) STAT=$(command -v stat) MV=$(command -v mv) AWK=awk
+[[ -n $JQ ]] || t_skip_all "jq is not installed"
+CONFIG_HOME="$T/config"
+export XDG_RUNTIME_DIR="$T/run"
+mkdir -p "$XDG_RUNTIME_DIR"
+export MOCK_DIR="$T/mock"
+mkdir -p "$MOCK_DIR"
+# Copied so the test does not depend on the executable bit surviving a checkout.
+CURL="$T/mockcurl"
+cp "$ROOT/tests/fixtures/mockcurl" "$CURL" && chmod 755 "$CURL"
+log() { printf 'LOG: %s\n' "$*" >>"$T/log"; }
+
+# shellcheck source=lib/ai.sh
+source "$ROOT/lib/ai.sh"
+sleep() { :; }   # retries wait for nothing
+
+KEYS="$CONFIG_HOME/bing-wallpaper/keys"
+GEMINI_KEY="AIzaSyTESTKEY_abcdefghijklmnop"
+ANTHROPIC_KEY="sk-ant-api03-TESTKEYabcdefghijkl"
+OPENAI_KEY="sk-proj-TESTKEYabcdefghijklmnop"
+NO_KEYS_IN_ARGV="! grep -q 'sk-ant\|AIzaSy\|sk-proj' '$MOCK_DIR/argv.log'"
+
+# ------------------------------------------------------------------- keys
+
+t_ok "ai_set_key gemini reads the key from stdin" ai_set_key gemini <<<"  $GEMINI_KEY  "
+t_eq "key file is 0600" 600 "$(stat -c %a "$KEYS/gemini")"
+t_eq "keys directory is 0700" 700 "$(stat -c %a "$KEYS")"
+t_eq "surrounding blanks are trimmed" "$GEMINI_KEY" "$(cat "$KEYS/gemini")"
+t_not "the key is not exported to child processes" grep -q "$GEMINI_KEY" <<<"$(env)"
+t_not "a key with spaces and quotes is refused" ai_set_key gemini <<<'bad key with spaces "x"'
+t_not "an unknown provider is refused" ai_set_key nope <<<"$GEMINI_KEY"
+t_eq "ai_image_provider auto picks the stored key" gemini "$(ai_image_provider auto)"
+t_eq "ai_image_provider off picks nothing" "" "$(ai_image_provider off)"
+t_eq "ai_image_provider openai without an openai key falls back to gemini" gemini "$(ai_image_provider openai)"
+chmod 644 "$KEYS/gemini"
+t_ok "a key file readable by others is still used" ai_has_key gemini
+t_eq "... and goes back to 0600" 600 "$(stat -c %a "$KEYS/gemini")"
+t_ok "ai_set_key anthropic" ai_set_key anthropic <<<"$ANTHROPIC_KEY"
+
+if ! t_have magick; then
+  t_skip "the Claude, Gemini and OpenAI clients" "ImageMagick (magick) is not installed"
+  t_done
+fi
+
+# A stand-in photograph: big and busy enough to be a real upload.
+img="$T/picture.jpg"
+magick -size 1920x1080 gradient:'#3a78c8'-'#2a3a1a' -seed 7 -attenuate 0.4 +noise Gaussian -quality 90 "$img"
+
+# ---------------------------------------------------------------- bible
+
+cat >"$MOCK_DIR/claude.body.1" <<'J'
+{"type":"message","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"","signature":"x"},{"type":"text","text":"{\"place\":\"Budapest, Hungary\",\"subject\":\"Fisherman's Bastion above the Danube\",\"shotPhase\":\"golden\",\"skyVisible\":true,\"mustKeep\":[\"the bastion towers\",\"Parliament across the river\"],\"lightsAfterDark\":\"Parliament floodlit gold, Chain Bridge lamps, windows\",\"anchors\":{\"night\":\"n\",\"dawn\":\"d\",\"sunrise\":\"s\",\"morning\":\"m\",\"noon\":\"no\",\"afternoon\":\"a\",\"sunset\":\"ss\",\"dusk\":\"du\"},\"weather\":{\"clear\":\"c\",\"cloudy\":\"cl\",\"overcast\":\"o\",\"fog\":\"f\",\"rain\":\"Wet cobbles shine\",\"snow\":\"sn\",\"storm\":\"st\"},\"captions\":{\"night\":\"Budapest after dark\\u0007\",\"dawn\":\"x\",\"sunrise\":\"x\",\"morning\":\"x\",\"noon\":\"x\",\"afternoon\":\"x\",\"sunset\":\"x\",\"dusk\":\"x\"},\"palette\":\"warm stone\",\"extra\":1}"}]}
+J
+t_ok "ai_bible writes the scene bible" ai_bible "$img" "$T/bible.json" claude-opus-5-5 "Storybook panorama" "" "Story text" "Fisherman's Bastion (© X)" "Budapest" day
+# Control characters become spaces and the ends are trimmed; unknown keys go.
+t_ok "the bible is cleaned: control characters gone, unknown keys dropped" \
+  "$JQ" -e '.place == "Budapest, Hungary" and .captions.night == "Budapest after dark" and (has("extra") | not)' "$T/bible.json"
+t_ok "the request: model, structured output, the picture first, no temperature" \
+  "$JQ" -e '.model == "claude-opus-5-5" and .output_config.format.type == "json_schema" and .messages[0].content[0].type == "image" and (.messages[0].content[0].source.data | length) > 10000 and (has("temperature") | not)' \
+  "$MOCK_DIR/claude.req.1.json"
+t_ok "the key travels in a header file" grep -q 'x-api-key: sk-ant' "$MOCK_DIR/claude.hdr.1"
+t_ok "the API version header is sent" grep -q 'anthropic-version: 2026-10-21' "$MOCK_DIR/claude.hdr.1"
+t_ok "no key on any command line" bash -c "$NO_KEYS_IN_ARGV"
+echo '{"stop_reason":"refusal","content":[]}' >"$MOCK_DIR/claude.body.2"
+ai_bible "$img" "$T/bible2.json" m t h d c p day; rc=$?
+t_eq "a refusal is a failure" 1 "$rc"
+t_ok "... and writes nothing" test ! -e "$T/bible2.json"
+echo 529 >"$MOCK_DIR/claude.status.3"
+echo '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}' >"$MOCK_DIR/claude.body.3"
+cp "$MOCK_DIR/claude.body.1" "$MOCK_DIR/claude.body.4"
+t_ok "529 overloaded is retried" ai_bible "$img" "$T/bible3.json" m t h d c p day
+echo 429 >"$MOCK_DIR/claude.status.5"
+echo '{"type":"error","error":{"type":"rate_limit_error","message":"limit","details":{"error_code":"enforced_spend_limit_reached"}}}' >"$MOCK_DIR/claude.body.5"
+cp "$MOCK_DIR/claude.body.1" "$MOCK_DIR/claude.body.6"
+ai_bible "$img" "$T/bible4.json" m t h d c p day; rc=$?
+t_eq "a spend limit is a failure" 1 "$rc"
+t_eq "... and is not retried" 5 "$(cat "$MOCK_DIR/claude.count")"
+
+# ---------------------------------------------------------------- prompts
+
+t_ok "ai_prompt from a bible" ai_prompt "$T/bible.json" night rain winter "" "" "" "$T/p1.txt"
+t_ok "night prompts carry the bible's lights" grep -q 'Parliament floodlit gold' "$T/p1.txt"
+t_ok "rain prompts carry the bible's rain" grep -q 'Wet cobbles shine' "$T/p1.txt"
+t_ok "ai_prompt without a bible" ai_prompt "" noon clear summer 'Title "x"' 'Place' 'fix the towers' "$T/p2.txt"
+t_ok "the critic's hint reaches the prompt" grep -q 'fix the towers' "$T/p2.txt"
+
+# ----------------------------------------------------------------- Gemini
+
+magick -size 2752x1536 gradient:navy-orange "$T/gen.jpg"
+b=$(base64 -w0 "$T/gen.jpg")
+printf '{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"inlineData":{"mimeType":"image/jpeg","data":"%s"}}]},"finishReason":"STOP"}]}' "$b" >"$MOCK_DIR/gemini.body.1"
+t_ok "ai_relight gemini makes a keyframe" ai_relight gemini gemini-nano-banana-3 "$img" "$T/p1.txt" "$T/key1.jpg" 3840
+t_eq "the keyframe is 16:9 at the asked width" "3840 2160" "$(magick "$T/key1.jpg" -format '%w %h' info:)"
+t_ok "the request: 4K, image only, the picture inline" \
+  "$JQ" -e '.generationConfig.imageConfig.imageSize == "4K" and .generationConfig.responseModalities == ["IMAGE"] and (.contents[0].parts[1].inline_data.data | length) > 1000' \
+  "$MOCK_DIR/gemini.req.1.json"
+t_ok "the key travels in a header file" grep -q 'x-goog-api-key: AIzaSy' "$MOCK_DIR/gemini.hdr.1"
+echo '{"promptFeedback":{"blockReason":"SAFETY"}}' >"$MOCK_DIR/gemini.body.2"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key2.jpg" 1920; rc=$?
+t_eq "a safety block is a failure" 1 "$rc"
+t_eq "... of kind blocked" blocked "$AI_FAIL_KIND"
+echo 400 >"$MOCK_DIR/gemini.status.3"
+echo '{"error":{"code":400,"message":"Unknown field thinkingConfig","status":"INVALID_ARGUMENT"}}' >"$MOCK_DIR/gemini.body.3"
+cp "$MOCK_DIR/gemini.body.1" "$MOCK_DIR/gemini.body.4"
+t_ok "a 400 is retried once with a minimal request" ai_relight gemini m "$img" "$T/p1.txt" "$T/key3.jpg" 1920
+t_ok "... without thinkingConfig" "$JQ" -e '(.generationConfig | has("thinkingConfig") | not)' "$MOCK_DIR/gemini.req.4.json"
+echo 403 >"$MOCK_DIR/gemini.status.5"
+echo '{"error":{"code":403,"message":"API key not valid","status":"PERMISSION_DENIED"}}' >"$MOCK_DIR/gemini.body.5"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key4.jpg" 1920; rc=$?
+t_eq "a rejected key is a failure" 1 "$rc"
+t_eq "... of kind auth" auth "$AI_FAIL_KIND"
+echo 429 >"$MOCK_DIR/gemini.status.6"
+echo '{"error":{"code":429,"message":"Quota exceeded for metric: generate_content_requests_per_day","status":"RESOURCE_EXHAUSTED"}}' >"$MOCK_DIR/gemini.body.6"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key5.jpg" 1920; rc=$?
+t_eq "a daily quota is a failure" 1 "$rc"
+t_eq "... of kind quota" quota "$AI_FAIL_KIND"
+t_eq "... and is not retried" 6 "$(cat "$MOCK_DIR/gemini.count")"
+head -c 60000000 /dev/zero | tr '\0' a >"$MOCK_DIR/gemini.body.7"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key6.jpg" 1920; rc=$?
+t_eq "a response over the size cap is a failure" 1 "$rc"
+rm -f "$MOCK_DIR/gemini.body.7"
+printf '{"candidates":[{"content":{"parts":[{"inlineData":{"data":"%s"}}]}}]}' "$(printf 'not an image' | base64 -w0)" >"$MOCK_DIR/gemini.body.8"
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key7.jpg" 1920; rc=$?
+t_eq "a reply that is not an image is a failure" 1 "$rc"
+
+# ----------------------------------------------------------------- OpenAI
+
+ai_set_key openai <<<"$OPENAI_KEY"
+printf '{"data":[{"b64_json":"%s"}]}' "$b" >"$MOCK_DIR/openai.body.1"
+t_ok "ai_relight openai makes a keyframe" ai_relight openai gpt-image-2.6-sunburst "$img" "$T/p1.txt" "$T/key8.jpg" 1920
+t_ok "the key travels in a header file" grep -q 'Authorization: Bearer sk-proj' "$MOCK_DIR/openai.hdr.1"
+t_ok "the prompt is read from a file, not passed as an argument" grep -q 'prompt=\\<' "$MOCK_DIR/argv.log"
+echo 400 >"$MOCK_DIR/openai.status.2"
+echo '{"error":{"code":"moderation_blocked","message":"blocked"}}' >"$MOCK_DIR/openai.body.2"
+ai_relight openai m "$img" "$T/p1.txt" "$T/key9.jpg" 1920; rc=$?
+t_eq "a moderation block is a failure" 1 "$rc"
+t_eq "... of kind blocked" blocked "$AI_FAIL_KIND"
+
+# ----------------------------------------------------------------- critic
+
+echo '{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"compositionKept\":true,\"timeOfDayRight\":true,\"weatherRight\":true,\"artifacts\":[],\"score\":8,\"retryHint\":\"\"}"}]}' >"$MOCK_DIR/claude.body.6"
+t_eq "the critic passes a good keyframe" pass "$(ai_critic "$img" "$T/key1.jpg" m "$T/bible.json" night rain)"
+echo '{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"compositionKept\":false,\"timeOfDayRight\":true,\"weatherRight\":true,\"artifacts\":[\"tower moved\"],\"score\":4,\"retryHint\":\"Keep the left tower\"}"}]}' >"$MOCK_DIR/claude.body.7"
+h=$(ai_critic "$img" "$T/key1.jpg" m "$T/bible.json" night rain); rc=$?
+t_eq "the critic rejects a moved composition" 1 "$rc"
+t_eq "... with its hint" "Keep the left tower" "$h"
+t_ok "the critic caches the bible and thinks little" \
+  "$JQ" -e '.messages[0].content[1].cache_control.type == "ephemeral" and .output_config.effort == "low"' "$MOCK_DIR/claude.req.7.json"
+t_ok "still no key on any command line" bash -c "$NO_KEYS_IN_ARGV"
+t_eq "every private scratch directory is removed" "" "$(ls -A "$XDG_RUNTIME_DIR")"
+
+# ------------------------------------------------------------ and further
+
+t_eq "every request is https-only" "$(wc -l <"$MOCK_DIR/argv.log")" "$(grep -c -- '--proto =https ' "$MOCK_DIR/argv.log")"
+t_ok "Claude is asked at api.anthropic.com" grep -q ' https://api\.anthropic\.com/v1/messages $' "$MOCK_DIR/argv.log"
+t_ok "Gemini is asked at generativelanguage.googleapis.com, model in the path" \
+  grep -q ' https://generativelanguage\.googleapis\.com/v1beta/models/gemini-nano-banana-3:generateContent $' "$MOCK_DIR/argv.log"
+t_ok "OpenAI is asked at api.openai.com" grep -q ' https://api\.openai\.com/v1/images/edits $' "$MOCK_DIR/argv.log"
+t_ok "widths up to 2752 ask Gemini for 2K" "$JQ" -e '.generationConfig.imageConfig.imageSize == "2K"' "$MOCK_DIR/gemini.req.2.json"
+mv "$KEYS/openai" "$T/openai-key"
+ln -s "$T/openai-key" "$KEYS/openai"
+t_not "a symlinked key file is not used" ai_has_key openai
+rm -f "$KEYS/openai"
+t_ok "ai_remove_key" ai_remove_key gemini
+t_not "... and the key is gone" ai_has_key gemini
+ai_relight gemini m "$img" "$T/p1.txt" "$T/key10.jpg" 1920; rc=$?
+t_eq "no key, no request: kind auth" "1 auth" "$rc $AI_FAIL_KIND"
+t_eq "... and nothing was sent" 8 "$(cat "$MOCK_DIR/gemini.count")"
+
+# ------------------------------------------------------- the pass's deadline
+
+t_eq "no deadline: a day's worth of time" 86400 "$(ai_time_left)"
+printf -v now '%(%s)T' -1
+AI_DEADLINE=$(( now + 100 ))
+ai_http https://api.anthropic.com/v1/messages "$T/hdr" "$T/out" 1000 300 --data-binary @/dev/null
+t_ok "a request is capped at the time left before the deadline" \
+  eval "tail -1 '$MOCK_DIR/argv.log' | grep -Eq -- '--max-time (9[0-9]|100) '"
+n=$(cat "$MOCK_DIR/claude.count")
+AI_DEADLINE=$(( now + 5 ))
+ai_http https://api.anthropic.com/v1/messages "$T/hdr" "$T/out" 1000 300 --data-binary @/dev/null; rc=$?
+t_eq "past the deadline nothing is sent" "1 $n" "$rc $(cat "$MOCK_DIR/claude.count")"
+t_eq "... and says why" "out of time for this pass" "$AI_ERROR"
+AI_DEADLINE=$(( now + 18 ))
+echo 529 >"$MOCK_DIR/claude.status"
+ai_http https://api.anthropic.com/v1/messages "$T/hdr" "$T/out" 1000 300 --data-binary @/dev/null; rc=$?
+t_eq "a retry that would outlive the deadline is not made" "1 $(( n + 1 ))" "$rc $(cat "$MOCK_DIR/claude.count")"
+rm -f "$MOCK_DIR/claude.status"
+unset AI_DEADLINE
+
+t_done

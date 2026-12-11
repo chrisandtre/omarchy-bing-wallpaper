@@ -4,10 +4,11 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// Detail popup under the bar pill: a preview of the picture, its title and
-// credit, the palette Aether builds from it, this week's other pictures
-// (click one to preview what the theme would become, then apply it), quick
-// actions, and the plugin's settings.
+// Detail popup under the bar pill: a preview of the picture (this hour's
+// living-scene frame of it, when there is one), its title and credit, the
+// palette Aether builds from it, the day's frames with their weather, this
+// week's other pictures (click one to preview what the theme would become,
+// then apply it), quick actions, and the plugin's settings.
 Panel {
   id: root
   moduleName: Model.PLUGIN_ID
@@ -58,6 +59,34 @@ Panel {
   // Parallax only means something for the depth style ("auto" is depth
   // wherever colour works).
   readonly property bool parallaxApplies: screensaverStyle === "auto" || screensaverStyle === "depth"
+
+  // The living scene (scene.json): this hour's frame of today's picture, the
+  // sun and weather it was made for, and the day's frames so far. Every string
+  // in it came from the network or an AI model, so it is shown as plain text.
+  readonly property var scene: hostWidget && hostWidget.scene ? hostWidget.scene : ({})
+  readonly property bool sceneOn: setting("scene", true) !== false && setting("scene", true) !== "false"
+  readonly property bool sceneLive: sceneOn && Model.sceneLive(scene)
+  readonly property string sceneClock: String(setting("sceneClock", "here"))
+  readonly property string sceneLocation: String(setting("sceneLocation", "auto"))
+  readonly property string sceneEngine: String(setting("sceneEngine", "auto"))
+  readonly property bool sceneLayer: setting("sceneLayer", true) !== false && setting("sceneLayer", true) !== "false"
+  readonly property bool sceneMotion: setting("sceneMotion", true) !== false && setting("sceneMotion", true) !== "false"
+  readonly property bool sceneCaption: setting("sceneCaption", true) !== false && setting("sceneCaption", true) !== "false"
+  readonly property string aiProvider: String(setting("aiProvider", "auto"))
+  readonly property bool aiCritic: setting("aiCritic", true) !== false && setting("aiCritic", true) !== "false"
+  readonly property string units: String(setting("units", "auto"))
+  readonly property bool aiApplies: sceneOn && sceneEngine === "auto" && aiProvider !== "off"
+  readonly property bool claudeKey: !!scene.ai && !!scene.ai.keys && scene.ai.keys.anthropic === true
+  // scene.json can still describe an earlier picture: the new one's first
+  // frame is being made, or could not be. Nothing of it is shown then.
+  readonly property bool sceneCurrent: sceneLive && currentId !== "" && String(scene.imageId || "") === currentId
+  // The hero shows this hour's frame in place of the original, except while
+  // an archive card is previewed.
+  readonly property string sceneFrame: !previewing && sceneCurrent ? Model.scenePath(scene.frame) : ""
+  // The frame keeps its file name when it is drawn again; this changes.
+  readonly property string sceneRevision: sceneCurrent ? Model.sceneRevision(scene) : ""
+  readonly property var sceneDay: sceneCurrent ? Model.sceneDay(scene) : []
+  readonly property string sceneHour: sceneCurrent ? Model.sceneHourKey(scene) : ""
 
   function open() {
     openedFromHotkey = false
@@ -185,7 +214,21 @@ Panel {
               asynchronous: true
               sourceSize.width: 960
               smooth: true
-              visible: status === Image.Ready
+              visible: status === Image.Ready && !heroFrame.visible
+            }
+
+            // This hour's frame of the living scene, over the original. A
+            // frame that is missing or unreadable never becomes Ready, and the
+            // original shows through.
+            Image {
+              id: heroFrame
+              anchors.fill: parent
+              source: Model.sceneUrl(root.sceneFrame, root.sceneRevision)
+              fillMode: Image.PreserveAspectCrop
+              asynchronous: true
+              sourceSize.width: 960
+              smooth: true
+              visible: root.sceneFrame !== "" && status === Image.Ready
             }
 
             Text {
@@ -197,12 +240,13 @@ Panel {
               font.pixelSize: Style.font.displayLarge
             }
 
-            // "Preview" ribbon while looking at a picture that is not applied.
+            // "Preview" ribbon while looking at a picture that is not applied;
+            // "Live" while the hero shows this hour's frame.
             Rectangle {
               anchors.top: parent.top
               anchors.left: parent.left
               anchors.margins: Style.space(8)
-              visible: root.previewing
+              visible: root.previewing || heroFrame.visible
               radius: Style.space(4)
               color: Util.alpha("#000000", 0.55)
               implicitWidth: previewLabel.implicitWidth + Style.space(12)
@@ -211,7 +255,10 @@ Panel {
               Text {
                 id: previewLabel
                 anchors.centerIn: parent
-                text: "PREVIEW"
+                textFormat: Text.PlainText
+                text: root.previewing ? "PREVIEW"
+                  : ["LIVE", Model.phaseLabel(root.scene.sun ? root.scene.sun.phase : "").toUpperCase()]
+                      .filter(function(s) { return s !== "" }).join("  ·  ")
                 color: "#ffffff"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -402,6 +449,222 @@ Panel {
 
           PanelSeparator { width: parent.width; foreground: root.foreground }
 
+          // ---- Through the day: the living scene
+          PanelSectionHeader {
+            text: "THROUGH THE DAY"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+
+            // "Night  ·  Mainly clear 45°F  ·  Englewood, Colorado"
+            Text {
+              width: parent.width
+              visible: root.sceneCurrent && text !== ""
+              textFormat: Text.PlainText
+              text: Model.sceneLine(root.scene, root.units, root.market)
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WordWrap
+            }
+
+            // Open-Meteo's data is CC BY 4.0: the credit goes with the weather.
+            Text {
+              width: parent.width
+              visible: root.sceneCurrent && Model.sceneWeather(root.scene) !== null
+              textFormat: Text.PlainText
+              text: Model.WEATHER_CREDIT
+              color: root.dim
+              opacity: 0.8
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            // Why there is no living scene, when there is none.
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: Model.sceneReasonLine(root.scene, root.sceneOn, root.sceneCurrent)
+              color: root.sceneOn && (root.scene.reason === "imagemagick-missing" || root.scene.reason === "no-location")
+                ? (root.bar ? root.bar.urgent : Color.urgent) : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          // Today's frames so far, oldest first, scrolled to the newest.
+          ListView {
+            id: filmstrip
+            width: parent.width
+            height: thumbHeight
+            visible: count > 0
+            orientation: ListView.Horizontal
+            spacing: Style.space(6)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentWidth > width
+            model: root.sceneDay
+
+            readonly property real thumbWidth: Math.max(1, Math.floor((width - spacing * 4) / 5))
+            readonly property real thumbHeight: Math.round(thumbWidth * 9 / 16)
+
+            function toNewest() { if (count > 0) positionViewAtEnd() }
+            onModelChanged: Qt.callLater(toNewest)
+            onCountChanged: Qt.callLater(toNewest)
+            onWidthChanged: Qt.callLater(toNewest)
+
+            delegate: Item {
+              id: frameCard
+              required property var modelData
+              readonly property var hour: modelData || ({})
+              readonly property bool isNow: root.sceneHour !== "" && String(hour.hour || "") === root.sceneHour
+              width: filmstrip.thumbWidth
+              height: filmstrip.thumbHeight
+
+              Rectangle {
+                anchors.fill: parent
+                radius: Style.space(6)
+                color: Util.alpha(root.foreground, frameHover.hovered ? 0.12 : 0.06)
+                border.width: frameCard.isNow ? 2 : 0
+                border.color: root.accent
+                clip: true
+                Behavior on color { ColorAnimation { duration: 120 } }
+
+                Image {
+                  anchors.fill: parent
+                  anchors.margins: 2
+                  source: Model.sceneUrl(frameCard.hour.thumb, Model.hourRevision(frameCard.hour, root.scene))
+                  fillMode: Image.PreserveAspectCrop
+                  asynchronous: true
+                  sourceSize.width: 192
+                  smooth: true
+                  visible: status === Image.Ready
+                }
+
+                // The frame's hour, local time.
+                Rectangle {
+                  anchors.left: parent.left
+                  anchors.bottom: parent.bottom
+                  anchors.margins: Style.space(4)
+                  visible: hourText.text !== ""
+                  radius: Style.space(3)
+                  color: Util.alpha("#000000", 0.55)
+                  implicitWidth: hourText.implicitWidth + Style.space(8)
+                  implicitHeight: hourText.implicitHeight + Style.space(4)
+
+                  Text {
+                    id: hourText
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: Model.hourLabel(frameCard.hour.at)
+                    color: "#ffffff"
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // A frame painted by an AI model carries a small accent dot.
+                Rectangle {
+                  anchors.top: parent.top
+                  anchors.right: parent.right
+                  anchors.margins: Style.space(5)
+                  visible: frameCard.hour.engine === "ai"
+                  width: Style.space(6)
+                  height: width
+                  radius: width / 2
+                  color: root.accent
+                  border.width: 1
+                  border.color: Util.alpha("#000000", 0.45)
+                }
+              }
+
+              HoverHandler { id: frameHover }
+
+              PanelToolTip {
+                visible: frameHover.hovered
+                text: Model.hourTip(frameCard.hour) + (frameCard.isNow ? "  ·  on screen now" : "")
+              }
+            }
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+            visible: filmstrip.visible
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: "Each hour of today's picture so far; the highlighted one is on screen now."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Row {
+              spacing: Style.space(4)
+              visible: root.sceneCurrent && Model.sceneHasAiFrames(root.scene)
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(6)
+                height: width
+                radius: width / 2
+                color: root.accent
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: "painted by AI"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+          }
+
+          // How this hour was made, and what the AI side is up to.
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+            visible: root.sceneCurrent
+
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: Model.aiLine(root.scene)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              visible: text !== ""
+              textFormat: Text.PlainText
+              text: Model.aiNote(root.scene)
+              color: root.dim
+              opacity: 0.8
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+            }
+          }
+
+          PanelSeparator { width: parent.width; foreground: root.foreground }
+
           // ---- This week
           PanelSectionHeader {
             text: "THIS WEEK"
@@ -587,6 +850,164 @@ Panel {
             foreground: root.foreground
             fontFamily: root.fontFamily
             onChanged: function(v) { if (v !== root.extractMode) root.update("extractMode", v) }
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Living scene"
+            description: root.sceneOn && root.scene.reason === "imagemagick-missing"
+              ? "Needs ImageMagick — run: bing-wallpaper install-deps"
+              : "Relight today's picture every hour for the time of day and the weather"
+            checked: root.sceneOn
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("scene", !root.sceneOn)
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(10)
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "Clock and weather"
+              value: root.sceneClock
+              options: Model.SCENE_CLOCKS
+              enabled: root.sceneOn
+              opacity: root.sceneOn ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { if (v !== root.sceneClock) root.update("sceneClock", v) }
+            }
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "Units"
+              value: root.units
+              options: Model.UNITS
+              enabled: root.sceneOn
+              opacity: root.sceneOn ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { if (v !== root.units) root.update("units", v) }
+            }
+          }
+
+          // sceneLocation is free text, so it is only ever set from the
+          // terminal; the panel shows it read-only.
+          Column {
+            width: parent.width
+            spacing: Style.space(2)
+            opacity: root.sceneOn && root.sceneClock === "here" ? 1 : 0.5
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: "Your location"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: Model.locationLine(root.sceneLocation, root.sceneCurrent ? root.scene : ({}), root.sceneClock)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: Model.LOCATION_HINT
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Weather layer"
+            description: "Rain, snow, fog, lightning and stars over the wallpaper on every screen"
+            checked: root.sceneLayer
+            enabled: root.sceneOn
+            opacity: root.sceneOn ? 1 : 0.5
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("sceneLayer", !root.sceneLayer)
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Motion"
+            description: "Drift slowly and crossfade between the hours; off leaves just the weather over the wallpaper"
+            checked: root.sceneMotion
+            enabled: root.sceneOn && root.sceneLayer
+            opacity: root.sceneOn && root.sceneLayer ? 1 : 0.5
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("sceneMotion", !root.sceneMotion)
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Scene caption"
+            description: "A quiet line in the corner: the place, the hour and the weather"
+            checked: root.sceneCaption
+            enabled: root.sceneOn && root.sceneLayer
+            opacity: root.sceneOn && root.sceneLayer ? 1 : 0.5
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("sceneCaption", !root.sceneCaption)
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(10)
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "Engine"
+              value: root.sceneEngine
+              options: Model.SCENE_ENGINES
+              enabled: root.sceneOn
+              opacity: root.sceneOn ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { if (v !== root.sceneEngine) root.update("sceneEngine", v) }
+            }
+
+            Dropdown {
+              width: (parent.width - parent.spacing) / 2
+              label: "AI provider"
+              value: root.aiProvider
+              options: Model.AI_PROVIDERS
+              enabled: root.sceneOn && root.sceneEngine === "auto"
+              opacity: root.sceneOn && root.sceneEngine === "auto" ? 1 : 0.5
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onChanged: function(v) { if (v !== root.aiProvider) root.update("aiProvider", v) }
+            }
+          }
+
+          Toggle {
+            width: parent.width
+            label: "AI critic"
+            description: root.claudeKey
+              ? "Claude compares each painted frame with the original and asks for one retry"
+              : "Claude checks each painted frame; needs a key: bing-wallpaper ai-key anthropic"
+            checked: root.aiCritic
+            enabled: root.aiApplies
+            opacity: root.aiApplies ? 1 : 0.5
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.update("aiCritic", !root.aiCritic)
           }
 
           Toggle {

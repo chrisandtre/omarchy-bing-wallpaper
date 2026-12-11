@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# lib/scene-data.sh: weather codes, sun anchors, seasons, time zones, the
+# Open-Meteo geocoder and forecast readers. No network: fetch_bounded is a stub
+# that serves the files in tests/fixtures/. The awk parts run under every awk
+# this machine has.
+
+# shellcheck source=tests/helpers.sh
+source "$(dirname "$0")/helpers.sh"
+
+t_tmpdir; T=$T_TMP
+FIX="$ROOT/tests/fixtures"
+
+# --- the environment bin/bing-wallpaper gives the library
+# shellcheck disable=SC2034  # read by lib/scene-data.sh
+PLUGIN_ROOT=$ROOT
+STATE_DIR="$T/state"
+# shellcheck disable=SC2034
+JQ=$(command -v jq) STAT=$(command -v stat) MV=$(command -v mv) HEAD=$(command -v head) AWK=awk
+[[ -n $JQ ]] || t_skip_all "jq is not installed"
+declare -A SETTINGS=([sceneClock]=here [sceneLocation]=auto)
+declare -A STATE=()
+log() { printf '%s\n' "$*" >>"$T/log"; }
+state_get() { printf '%s' "${STATE[$1]:-}"; }
+
+GEOCODE_FIXTURE="$FIX/geocode-englewood.json"
+FORECAST_FIXTURE="$FIX/forecast-englewood.json"
+FETCH_FAILS=0
+# fetch_bounded URL OUT MAX TIMEOUT -- records the request, serves a fixture.
+fetch_bounded() {
+  local src=""
+  printf '%s %s\n' "$1" "$3" >>"$T/fetches"
+  (( FETCH_FAILS )) && return 1
+  case "$1" in
+    "https://geocoding-api.open-meteo.com/v1/search?"*) src=$GEOCODE_FIXTURE ;;
+    "https://api.open-meteo.com/v1/forecast?"*) src=$FORECAST_FIXTURE ;;
+  esac
+  [[ -n $src && -r $src ]] && cp "$src" "$2"
+}
+fetches() { if [[ -f $T/fetches ]]; then wc -l <"$T/fetches" | tr -d ' '; else echo 0; fi; }
+reset_cache() { rm -rf "$STATE_DIR" "$T/fetches"; mkdir -p "$STATE_DIR"; }
+
+# shellcheck source=lib/scene-data.sh
+source "$ROOT/lib/scene-data.sh"
+
+# ------------------------------------------------------------ pure helpers
+
+t_ok "scene_is_number: integer" scene_is_number 12
+t_ok "scene_is_number: negative decimal" scene_is_number -104.98776
+t_not "scene_is_number: exponent" scene_is_number 1e5
+t_not "scene_is_number: trailing dot" scene_is_number 12.
+t_not "scene_is_number: command" scene_is_number '$(id)'
+t_eq "scene_tz_city: underscores become spaces" "New York" "$(scene_tz_city America/New_York)"
+t_eq "scene_tz_city: last component" "Buenos Aires" "$(scene_tz_city America/Argentina/Buenos_Aires)"
+
+REGIONS=("CO|Colorado" "nj|New Jersey" "NSW|New South Wales" "QC|Quebec" "UK|United Kingdom" "US|United States"
+         "Colorado|Colorado" "Bavaria|Bavaria" "|")
+for row in "${REGIONS[@]}"; do
+  t_eq "scene_region_name '${row%%|*}'" "${row#*|}" "$(scene_region_name "${row%%|*}")"
+done
+
+t_eq "scene_tz_name: from TZ" America/Denver "$(TZ=America/Denver scene_tz_name)"
+t_eq "scene_tz_name: from TZ with a leading colon" Europe/London "$(TZ=:Europe/London scene_tz_name)"
+t_not "scene_tz_name: never passes on a TZ with shell characters" grep -q ';' <<<"$(TZ='Europe/Lon;don' scene_tz_name)"
+
+# ------------------------------------------------------- the awk-based parts
+
+AWKS=()
+for a in gawk mawk; do t_have "$a" && AWKS+=("$(command -v "$a")"); done
+(( ${#AWKS[@]} )) || AWKS=(awk)
+
+# code cover precip snowfall visibility | class intensity cover label
+WMO=(
+  "0 -1 0 0 -1|clear 0.00 0.05 Clear"
+  "1 -1 0 0 -1|clear 0.00 0.20 Mainly clear"
+  "2 -1 0 0 -1|cloudy 0.00 0.50 Partly cloudy"
+  "3 -1 0 0 -1|overcast 0.00 0.95 Overcast"
+  "45 -1 0 0 -1|fog 0.70 0.80 Fog"
+  "48 -1 0 0 -1|fog 0.85 0.80 Freezing fog"
+  "51 -1 0 0 -1|rain 0.20 0.95 Drizzle"
+  "53 -1 0 0 -1|rain 0.25 0.95 Drizzle"
+  "55 -1 0 0 -1|rain 0.30 0.95 Heavy drizzle"
+  "56 -1 0 0 -1|rain 0.20 0.95 Freezing drizzle"
+  "57 -1 0 0 -1|rain 0.30 0.95 Freezing drizzle"
+  "61 -1 0 0 -1|rain 0.40 1.00 Light rain"
+  "63 -1 0 0 -1|rain 0.60 1.00 Rain"
+  "65 -1 0 0 -1|rain 0.85 1.00 Heavy rain"
+  "66 -1 0 0 -1|rain 0.50 1.00 Freezing rain"
+  "67 -1 0 0 -1|rain 0.80 1.00 Freezing rain"
+  "71 -1 0 0 -1|snow 0.35 1.00 Light snow"
+  "73 -1 0 0 -1|snow 0.60 1.00 Snow"
+  "75 -1 0 0 -1|snow 0.90 1.00 Heavy snow"
+  "77 -1 0 0 -1|snow 0.30 1.00 Snow grains"
+  "80 -1 0 0 -1|rain 0.45 0.85 Showers"
+  "81 -1 0 0 -1|rain 0.70 0.90 Heavy showers"
+  "82 -1 0 0 -1|rain 0.95 1.00 Violent showers"
+  "85 -1 0 0 -1|snow 0.50 0.90 Snow showers"
+  "86 -1 0 0 -1|snow 0.85 1.00 Heavy snow showers"
+  "95 -1 0 0 -1|storm 0.80 1.00 Thunderstorm"
+  "96 -1 0 0 -1|storm 0.90 1.00 Thunderstorm with hail"
+  "99 -1 0 0 -1|storm 1.00 1.00 Thunderstorm with hail"
+  "4 -1 0 0 -1|clear 0.00 0.00 Clear"
+  # The measured cloud cover beats the code's default.
+  "0 50 0 0 -1|cloudy 0.00 0.50 Partly cloudy"
+  "0 90 0 0 -1|overcast 0.00 0.90 Overcast"
+  "1 10 0 0 -1|clear 0.00 0.10 Mainly clear"
+  "2 90 0 0 -1|overcast 0.00 0.90 Overcast"
+  "2 10 0 0 -1|clear 0.00 0.10 Mainly clear"
+  "63 70 0 0 -1|rain 0.60 0.70 Rain"
+  # Under a kilometre of visibility without precipitation is fog.
+  "0 -1 0 0 500|fog 0.60 0.80 Fog"
+  "3 -1 0 0 200|fog 0.85 0.95 Fog"
+  "1 10 0 0 200|fog 0.85 0.80 Fog"
+  "0 -1 0 0 5000|clear 0.00 0.05 Clear"
+  "61 -1 0 0 500|rain 0.40 1.00 Light rain"
+  # Measured precipitation sharpens the intensity, never dulls it.
+  "61 -1 4 0 -1|rain 0.45 1.00 Light rain"
+  "61 -1 16 0 -1|rain 0.70 1.00 Light rain"
+  "61 -1 1 0 -1|rain 0.40 1.00 Light rain"
+  "73 -1 0 2.4 -1|snow 0.70 1.00 Snow"
+  "73 -1 10 0 -1|snow 0.60 1.00 Snow"
+)
+
+# elevation morning maxElevation | anchor
+ANCHORS=(
+  "-20 1 30|night" "-10.5 0 30|night" "-10 1 30|dawn" "-5 1 30|dawn" "-5 0 30|dusk"
+  "-1.5 1 30|sunrise" "3 1 30|sunrise" "3 0 30|sunset" "6.9 0 30|sunset"
+  "7 1 30|morning" "15 1 30|morning" "15 0 30|afternoon" "22.5 1 30|noon" "25 0 30|noon"
+  "10 1 12|morning" "12 0 12|afternoon"
+)
+
+# anchor maxElevation | nominal elevation
+ANCHOR_ELEVATIONS=(
+  "night 30|-15.0" "dawn 30|-5.0" "dusk 30|-5.0" "sunrise 30|3.0" "sunset 30|3.0"
+  "noon 27.3|27.3" "morning 30|18.0" "afternoon 50|25.0" "morning 10|8.0"
+)
+
+# latitude month | season
+SEASONS=(
+  "40 12|winter" "40 1|winter" "40 2|winter" "40 3|spring" "40 5|spring" "40 6|summer" "40 8|summer"
+  "40 9|autumn" "40 11|autumn"
+  "-33.87 12|summer" "-33.87 1|summer" "-33.87 3|autumn" "-33.87 6|winter" "-33.87 9|spring"
+  "10 6|tropical" "-10 1|tropical" "23.4 1|tropical" "23.5 1|winter" "-23.5 1|summer"
+)
+
+for AWK in "${AWKS[@]}"; do
+  tag="[${AWK##*/}]"
+
+  for row in "${WMO[@]}"; do
+    read -r -a args <<<"${row%%|*}"
+    t_eq "$tag scene_wmo ${row%%|*}" "${row#*|}" "$(scene_wmo "${args[@]}")"
+  done
+  # Missing arguments mean "unknown", not zero visibility.
+  t_eq "$tag scene_wmo with only a code" "clear 0.00 0.05 Clear" "$(scene_wmo 0)"
+  # WMO 55 is "dense drizzle": it should not be lighter than 53 ("moderate").
+  heavy=$(scene_wmo 55 -1 0 0 -1)
+  t_eq "$tag scene_wmo 55 is labelled heavy drizzle" "Heavy drizzle" "$(cut -d' ' -f4- <<<"$heavy")"
+  t_ok "$tag scene_wmo: heavy drizzle (55) is at least as intense as drizzle (53)" \
+    awk -v a="$(cut -d' ' -f2 <<<"$heavy")" -v b="$(scene_wmo 53 -1 0 0 -1 | cut -d' ' -f2)" 'BEGIN { exit !(a >= b) }'
+
+  for row in "${ANCHORS[@]}"; do
+    read -r -a args <<<"${row%%|*}"
+    t_eq "$tag scene_anchor ${row%%|*}" "${row#*|}" "$(scene_anchor "${args[@]}")"
+  done
+  for row in "${ANCHOR_ELEVATIONS[@]}"; do
+    read -r -a args <<<"${row%%|*}"
+    t_eq "$tag scene_anchor_elevation ${row%%|*}" "${row#*|}" "$(scene_anchor_elevation "${args[@]}")"
+  done
+  for row in "${SEASONS[@]}"; do
+    read -r -a args <<<"${row%%|*}"
+    t_eq "$tag scene_season ${row%%|*}" "${row#*|}" "$(scene_season "${args[@]}")"
+  done
+
+  t_eq "$tag scene_round2" "-104.99" "$(scene_round2 -104.98776)"
+  t_eq "$tag scene_round2 pads" "39.70" "$(scene_round2 39.7)"
+  t_ok "$tag scene_valid_coords: Denver" scene_valid_coords 39.74 -104.99
+  t_ok "$tag scene_valid_coords: the poles and the date line" scene_valid_coords -90 180
+  t_not "$tag scene_valid_coords: latitude 91" scene_valid_coords 91 0
+  t_not "$tag scene_valid_coords: longitude -181" scene_valid_coords 0 -181
+  t_not "$tag scene_valid_coords: not a number" scene_valid_coords 39.7 abc
+
+  # sun_pos / sun_day wrap lib/sun.awk.
+  t_eq "$tag sun_pos" "7.11 127.91" "$(sun_pos 39.74 -104.99 "$(date -u -d 2026-12-11T15:00:00Z +%s)")"
+  sun_day 39.74 -104.99 "$(date -u -d 2026-12-11T19:00:00Z +%s)" -25200
+  t_near "$tag sun_day sets SUN_RISE" "$(date -u -d 2026-12-11T14:10:59Z +%s)" "$SUN_RISE" 60
+  t_near "$tag sun_day sets SUN_SET" "$(date -u -d 2026-12-11T23:35:32Z +%s)" "$SUN_SET" 60
+  t_eq "$tag sun_day: no polar flag in Denver" "" "$SUN_POLAR"
+  sun_day 69.65 18.96 "$(date -u -d 2026-12-21T11:00:00Z +%s)" 3600
+  t_eq "$tag sun_day: polar night in Tromso" "night" "$SUN_POLAR"
+
+  # ------------------------------------------------------------ time zones
+  if [[ -r /usr/share/zoneinfo/zone1970.tab ]]; then
+    read -r la lo < <(scene_tz_coords America/Denver)
+    t_near "$tag scene_tz_coords America/Denver: latitude" 39.7392 "${la:-}" 0.001
+    t_near "$tag scene_tz_coords America/Denver: longitude" -104.9842 "${lo:-}" 0.001
+    read -r la lo < <(scene_tz_coords Australia/Sydney)
+    t_near "$tag scene_tz_coords Australia/Sydney: latitude" -33.8667 "${la:-}" 0.001
+    t_near "$tag scene_tz_coords Australia/Sydney: longitude" 151.2167 "${lo:-}" 0.001
+    read -r la lo < <(scene_tz_coords Europe/London)
+    t_near "$tag scene_tz_coords Europe/London: longitude west of Greenwich" -0.1253 "${lo:-}" 0.001
+    t_not "$tag scene_tz_coords: unknown zone" scene_tz_coords Mars/Olympus_Mons
+    t_not "$tag scene_tz_coords: no zone" scene_tz_coords ""
+    if [[ -r /usr/share/zoneinfo/tzdata.zi ]] && grep -q '^L America/Denver US/Mountain$' /usr/share/zoneinfo/tzdata.zi; then
+      read -r la lo < <(scene_tz_coords US/Mountain)
+      t_near "$tag scene_tz_coords follows a backward link (US/Mountain)" 39.7392 "${la:-}" 0.001
+    else
+      t_skip "$tag scene_tz_coords follows a backward link" "no tzdata.zi with US/Mountain"
+    fi
+  else
+    t_skip "$tag scene_tz_coords" "/usr/share/zoneinfo/zone1970.tab is missing"
+  fi
+
+  # ------------------------------------------------------------- geocoding
+  reset_cache
+  t_eq "$tag scene_geocode: a bare name takes the first result" "39.64777 -104.98776 Englewood, Colorado" "$(scene_geocode Englewood)"
+  t_match "$tag scene_geocode: asks Open-Meteo for the name only, capped at 64 KiB" \
+    '^https://geocoding-api\.open-meteo\.com/v1/search\?count=10&language=en&format=json&name=Englewood 65536$' "$(head -1 "$T/fetches")"
+  # The region after the comma picks among same-named places, as the README
+  # promises ("Englewood, NJ"). Watch the jq filter: in `($r | startswith(.))`
+  # the `.` is $r itself, so every result would match and the first would win.
+  nj=$(scene_geocode 'Englewood, NJ')
+  t_eq "$tag scene_geocode: 'Englewood, NJ' picks New Jersey" "40.89288 -73.97264 Englewood, New Jersey" "$nj"
+  t_eq "$tag scene_geocode: 'Englewood, New Jersey' too" "40.89288 -73.97264 Englewood, New Jersey" "$(scene_geocode 'Englewood, New Jersey')"
+  t_eq "$tag scene_geocode: 'Englewood, ohio' ignores case" "39.87756 -84.30217 Englewood, Ohio" "$(scene_geocode 'Englewood, ohio')"
+  t_eq "$tag scene_geocode: 'Englewood, CO'" "39.64777 -104.98776 Englewood, Colorado" "$(scene_geocode 'Englewood, CO')"
+  t_eq "$tag scene_geocode: an unknown region falls back to the first result" "39.64777 -104.98776 Englewood, Colorado" "$(scene_geocode 'Englewood, Narnia')"
+  n=$(fetches)
+  t_eq "$tag scene_geocode: a second ask is answered from the cache" "$nj" "$(scene_geocode 'Englewood, NJ')"
+  t_eq "$tag scene_geocode: ... without a request" "$n" "$(fetches)"
+  t_ok "$tag scene_geocode: cache file is JSON keyed by query" "$JQ" -e '.["Englewood, NJ"] | (.lat | type) == "number" and (.name | type) == "string"' "$SCENE_CACHE/geocode.json"
+  scene_geocode 'New York' >/dev/null
+  t_match "$tag scene_geocode: the name is URI-encoded" 'name=New%20York ' "$(tail -1 "$T/fetches")"
+  t_not "$tag scene_geocode: an empty name is not looked up" scene_geocode ' , CO'
+
+  GEOCODE_FIXTURE="$FIX/geocode-none.json"
+  t_not "$tag scene_geocode: no results is a failure" scene_geocode 'Nowhere at all'
+  t_not "$tag scene_geocode: ... and is not cached" "$JQ" -e 'has("Nowhere at all")' "$SCENE_CACHE/geocode.json"
+  "$JQ" -c '.results[0].latitude = 123' "$FIX/geocode-englewood.json" >"$T/geocode-bad.json"
+  GEOCODE_FIXTURE="$T/geocode-bad.json"
+  t_not "$tag scene_geocode: impossible coordinates are refused" scene_geocode 'Badplace'
+  "$JQ" -c --arg n "$(printf 'x%.0s' {1..200})" '.results[0].name = $n' "$FIX/geocode-englewood.json" >"$T/geocode-long.json"
+  GEOCODE_FIXTURE="$T/geocode-long.json"
+  place=$(scene_geocode 'Longplace' | cut -d' ' -f3-)
+  t_ok "$tag scene_geocode: place names are cut to 80 characters" test "${#place}" -le 80
+  FETCH_FAILS=1
+  t_not "$tag scene_geocode: a failed request is a failure" scene_geocode 'Offline'
+  FETCH_FAILS=0
+  GEOCODE_FIXTURE="$FIX/geocode-englewood.json"
+
+  # ------------------------------------------------------------- location
+  reset_cache
+  SETTINGS[sceneClock]=here SETTINGS[sceneLocation]="39.64, -104.98"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: coordinates from the setting are used as given" "setting here" "$LOC_SOURCE $LOC_CLOCK"
+  # The README documents `sceneLocation "39.74,-104.99"`. Watch BASH_REMATCH:
+  # scene_valid_coords runs scene_is_number, whose [[ =~ ]] overwrites it, so
+  # LOC_LAT/LOC_LON must be read from it before that call.
+  t_eq "$tag scene_resolve_location: coordinates from the setting" "39.64 -104.98 39.64, -104.98" "$LOC_LAT $LOC_LON $LOC_NAME"
+  SETTINGS[sceneLocation]="39.74,-104.99"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: the README's form, 39.74,-104.99" "39.74 -104.99 setting" "$LOC_LAT $LOC_LON $LOC_SOURCE"
+  SETTINGS[sceneLocation]="Englewood, CO"
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: a place name is geocoded" "39.64777 -104.98776 geocode Englewood, Colorado" "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_NAME"
+  if [[ -r /usr/share/zoneinfo/zone1970.tab ]]; then
+    SETTINGS[sceneLocation]=auto
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: auto uses the time zone's city" "timezone Denver here" "$LOC_SOURCE $LOC_NAME $LOC_CLOCK"
+  fi
+  SETTINGS[sceneClock]=scene
+  STATE=([lat]=53.19 [lon]=-2.53 [mapPlace]="Cheshire, England")
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: sceneClock=scene uses the picture's place" "53.19 -2.53 picture scene Cheshire, England" \
+    "$LOC_LAT $LOC_LON $LOC_SOURCE $LOC_CLOCK $LOC_NAME"
+  STATE=([lat]=53.19 [lon]=-2.53 [copyright]="Fallow deer, Cheshire, England (© Ben Hall/Nature Picture Library)")
+  scene_resolve_location
+  t_eq "$tag scene_resolve_location: without a map place the credit is trimmed off the copyright" \
+    "Fallow deer, Cheshire, England" "$LOC_NAME"
+  STATE=()
+  # shellcheck disable=SC2034  # read by lib/scene-data.sh
+  SETTINGS[sceneClock]=here SETTINGS[sceneLocation]=auto
+
+  # --------------------------------------------------------------- weather
+  reset_cache
+  mkdir -p "$SCENE_CACHE"
+  t_not "$tag scene_weather_at: no forecast yet" scene_weather_at 1796955300
+  t_ok "$tag scene_weather_refresh: fetches a forecast" scene_weather_refresh 39.64777 -104.98776
+  url=$(head -1 "$T/fetches")
+  t_match "$tag scene_weather_refresh: sends coordinates rounded to two decimals" \
+    '^https://api\.open-meteo\.com/v1/forecast\?latitude=39\.65&longitude=-104\.99&' "$url"
+  t_match "$tag scene_weather_refresh: unix times, two days ahead, one behind" \
+    '&timezone=auto&timeformat=unixtime&forecast_days=2&past_days=1 262144$' "$url"
+  t_eq "$tag scene_weather_refresh: remembers the place" "39.65,-104.99" "$(cat "$SCENE_CACHE/weather.key")"
+  t_ok "$tag scene_weather_refresh: a fresh forecast is reused" scene_weather_refresh 39.6501 -104.9899
+  t_eq "$tag scene_weather_refresh: ... without a request" 1 "$(fetches)"
+
+  # Fresh: the current conditions answer for the current quarter-hour's hour.
+  touch "$SCENE_CACHE/weather.json"
+  cur=1796955300
+  t_eq "$tag scene_weather_at: current conditions while fresh" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver" "$(scene_weather_at $(( cur + 600 )))"
+  t_eq "$tag scene_weather_at: current conditions shortly before their time" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver" "$(scene_weather_at $(( cur - 600 )))"
+  t_eq "$tag scene_weather_at: the hourly forecast well before" "1 20 0 0 7.5 28000 6 190 -25200 America/Denver" "$(scene_weather_at $(( cur - 1000 )))"
+  t_eq "$tag scene_weather_at: the hourly forecast an hour on" "3 95 0 0 6 20000 12 270 -25200 America/Denver" "$(scene_weather_at $(( cur + 3600 )))"
+  # Stale: the hourly forecast even for now.
+  touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
+  t_eq "$tag scene_weather_at: the hourly forecast when the cache is old" "2 50 0 0 7.1 25000 9.7 136 -25200 America/Denver" "$(scene_weather_at $(( cur + 600 )))"
+  t_eq "$tag scene_weather_at: rain hour" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver" "$(scene_weather_at 1796963400)"
+  t_eq "$tag scene_weather_at: last second of an hour" "73 100 0 2.4 1 900 20 10 -25200 America/Denver" "$(scene_weather_at 1796972399)"
+  t_eq "$tag scene_weather_at: missing visibility reads -1" "45 100 0 0 -2 -1 3 90 -25200 America/Denver" "$(scene_weather_at 1796973000)"
+  t_not "$tag scene_weather_at: an hour without a weather code" scene_weather_at 1796967000
+  t_not "$tag scene_weather_at: before the forecast" scene_weather_at 1796947199
+  t_not "$tag scene_weather_at: after the forecast" scene_weather_at 1796976000
+  "$JQ" -c '.timezone = "America/Denver; rm -rf ~" | del(.utc_offset_seconds)' "$FIX/forecast-englewood.json" >"$SCENE_CACHE/weather.json"
+  touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
+  t_eq "$tag scene_weather_at: an odd time zone name is not passed on" "0 5 0 0 8 30000 5 180 0 -" "$(scene_weather_at 1796947200)"
+
+  # Offline: a failed refresh keeps a usable forecast for the same place only.
+  cp "$FIX/forecast-englewood.json" "$SCENE_CACHE/weather.json"
+  touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
+  rm -f "$SCENE_CACHE/weather.attempt"
+  FETCH_FAILS=1
+  t_ok "$tag scene_weather_refresh: offline, a recent forecast for this place still counts" scene_weather_refresh 39.65 -104.99
+  rm -f "$SCENE_CACHE/weather.attempt"
+  t_not "$tag scene_weather_refresh: offline, another place's forecast does not" scene_weather_refresh 40.89 -73.97
+  touch -d "@$(( $(date +%s) - 200000 ))" "$SCENE_CACHE/weather.json"
+  rm -f "$SCENE_CACHE/weather.attempt"
+  t_not "$tag scene_weather_refresh: offline, a forecast older than 36 hours does not" scene_weather_refresh 39.65 -104.99
+  n=$(fetches)
+  scene_weather_refresh 39.65 -104.99
+  t_eq "$tag scene_weather_refresh: one attempt per ten minutes while offline" "$n" "$(fetches)"
+  FETCH_FAILS=0
+done
+
+t_done

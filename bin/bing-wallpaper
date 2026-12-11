@@ -19,6 +19,12 @@
 #   bing-wallpaper lock-screen       Re-sync the Bing lock screen design with the setting
 #   bing-wallpaper check-update      Ask GitHub now whether a newer release is out
 #   bing-wallpaper parallax          Drift the screensaver between effects (run by the service)
+#   bing-wallpaper scene [--ahead]   Put this hour's living-scene frame on screen; --ahead also
+#                                    paints AI keyframes for the rest of the day (needs a key)
+#   bing-wallpaper day [--sky S] [FILE]  Render today hour by hour into a contact sheet
+#   bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]
+#                                    Store an API key read from stdin (never from the command line)
+#   bing-wallpaper ai-key status     Show which AI keys are stored
 #
 # Settings are read from the plugin's inline entry in ~/.config/omarchy/shell.json
 # (see README). Every setting can also be overridden with an environment variable
@@ -45,6 +51,9 @@ export PATH
 hash -r
 unset -v BASH_ENV CDPATH ENV GLOBIGNORE LD_AUDIT LD_LIBRARY_PATH LD_PRELOAD
 IFS=$' \t\n'
+# Decimal points stay points: the scene code formats fractions with printf
+# and awk, and a German or French LC_NUMERIC would turn them into commas.
+export LC_NUMERIC=C
 
 # Absolute path of <name> under a trusted directory, or failure. Never looks at
 # PATH, so it stays correct even if something later in the run changes it.
@@ -137,6 +146,17 @@ LOCK_DESIGN_FILE="$LOCK_DESIGNS_DIR/Bing.qml"
 LOCK_DESIGN_ID="my-bing"
 
 BING_HOST="https://www.bing.com"
+
+# The living scene: where and when (scene-data), the local relighting engine,
+# the optional AI half, and the hourly orchestration that ties them together.
+# shellcheck source=../lib/scene-data.sh
+source "$PLUGIN_ROOT/lib/scene-data.sh"
+# shellcheck source=../lib/relight.sh
+source "$PLUGIN_ROOT/lib/relight.sh"
+# shellcheck source=../lib/ai.sh
+source "$PLUGIN_ROOT/lib/ai.sh"
+# shellcheck source=../lib/scene.sh
+source "$PLUGIN_ROOT/lib/scene.sh"
 # Bing's archive API serves at most the last eight pictures (idx 0..7).
 BING_ARCHIVE_MAX=8
 # Ceilings on what we accept from the network. The metadata for a week is a
@@ -165,6 +185,20 @@ declare -A DEFAULTS=(
   [lockScreen]="false"
   [updateCheck]="true"
   [screensaverParallax]="true"
+  # The living scene (see lib/scene.sh).
+  [scene]="true"
+  [sceneClock]="here"
+  [sceneLocation]="auto"
+  [sceneEngine]="auto"
+  [sceneLayer]="true"
+  [sceneMotion]="true"
+  [sceneCaption]="true"
+  [units]="auto"
+  [aiProvider]="auto"
+  [aiModel]="auto"
+  [aiClaudeModel]="claude-opus-5-5"
+  [aiCritic]="true"
+  [aiDailyLimit]="12"
 )
 
 log() { printf '%s\n' "$*" >&2; }
@@ -197,12 +231,18 @@ load_settings() {
   entry=$(setting_entry)
   declare -gA SETTINGS=()
   for key in "${!DEFAULTS[@]}"; do
-    value=$("$JQ" -r --arg k "$key" '.[$k] // empty' <<<"$entry")
+    # Not `.[$k] // empty`: that treats a stored `false` as missing, and every
+    # boolean setting turned off would silently read back as its default.
+    value=$("$JQ" -r --arg k "$key" '.[$k] | if . == null then empty else tostring end' <<<"$entry")
     env_key="BING_WALLPAPER_$(tr '[:lower:]' '[:upper:]' <<<"$key")"
     if [[ -n ${!env_key:-} ]]; then
       value="${!env_key}"
     fi
-    SETTINGS[$key]="${value:-${DEFAULTS[$key]}}"
+    value="${value:-${DEFAULTS[$key]}}"
+    # A value the setter would refuse (a hand edit of shell.json, a stray
+    # environment variable) is not passed on; the default stands in for it.
+    valid_setting_value "$key" "$value" || value="${DEFAULTS[$key]}"
+    SETTINGS[$key]="$value"
   done
 }
 
@@ -216,6 +256,9 @@ print_settings() {
   done
   printf '}\n'
 }
+
+# The comment block at the top of this file, up to its first code line.
+usage() { sed -n '2,/^[^#]/p' "$0" | sed -e '/^[^#]/d' -e 's/^# \{0,1\}//'; }
 
 valid_setting_value() {
   local key="$1" value="$2"
@@ -239,6 +282,18 @@ valid_setting_value() {
     screensaverParallax) [[ $value =~ ^(true|false)$ ]] ;;
     lockScreen)          [[ $value =~ ^(true|false)$ ]] ;;
     updateCheck)         [[ $value =~ ^(true|false)$ ]] ;;
+    scene | sceneLayer | sceneMotion | sceneCaption | aiCritic)
+                         [[ $value =~ ^(true|false)$ ]] ;;
+    sceneClock)          [[ $value =~ ^(here|scene)$ ]] ;;
+    # "auto", "lat,lon", or a place name for Open-Meteo's geocoder.
+    sceneLocation)       [[ $value == auto || $value =~ ^-?[0-9]{1,2}(\.[0-9]+)?,[[:space:]]*-?[0-9]{1,3}(\.[0-9]+)?$ ||
+                            ( ${#value} -le 80 && $value =~ ^[^[:cntrl:]\"\\\$\`]+$ ) ]] ;;
+    sceneEngine)         [[ $value =~ ^(auto|local)$ ]] ;;
+    units)               [[ $value =~ ^(auto|metric|imperial)$ ]] ;;
+    aiProvider)          [[ $value =~ ^(auto|gemini|openai|off)$ ]] ;;
+    aiModel)             [[ $value == auto || $value =~ ^[a-z0-9][a-z0-9.-]{1,63}$ ]] ;;
+    aiClaudeModel)       [[ $value =~ ^claude-[a-z0-9.-]{1,60}$ ]] ;;
+    aiDailyLimit)        [[ $value =~ ^(0|[1-9][0-9]?)$ ]] && (( value <= 48 )) ;;
     *) return 1 ;;
   esac
 }
@@ -278,7 +333,7 @@ read_state() {
 }
 
 state_get() {
-  read_state | "$JQ" -r --arg k "$1" '.[$k] // empty'
+  read_state | "$JQ" -r --arg k "$1" '.[$k] | if . == null then empty else tostring end'
 }
 
 # write_state key=value ... (values are JSON-encoded as strings unless they
@@ -485,7 +540,7 @@ read_archive() {
 }
 
 archive_get() {
-  read_archive | "$JQ" -r --arg k "$1" '.[$k] // empty'
+  read_archive | "$JQ" -r --arg k "$1" '.[$k] | if . == null then empty else tostring end'
 }
 
 # Extract the palette Aether would build for an image, as a JSON object of
@@ -695,11 +750,13 @@ build_theme() {
 }
 
 apply_theme_and_background() {
-  local image="$1"
+  local image="$1" background="${2-$1}"
   # Skip the theme's own background pick (it cycles to "the next one"), then
-  # set today's image explicitly.
+  # set today's image explicitly -- unless the living scene is about to set
+  # its own frame of it (an empty background).
   OMARCHY_THEME_SKIP_BACKGROUND=1 omarchy-theme-set "$THEME_NAME" >/dev/null 2>&1 || return 1
-  omarchy-theme-bg-set "$image" >/dev/null 2>&1
+  [[ -n $background ]] || return 0
+  omarchy-theme-bg-set "$background" >/dev/null 2>&1
 }
 
 # -------------------------------------------------------------- screensaver
@@ -1331,7 +1388,7 @@ cmd_fetch() {
         ;;
       --market) SETTINGS[market]="$2"; shift ;;
       --mode) SETTINGS[mode]="$2"; shift ;;
-      -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      -h | --help) usage; return 0 ;;
       *) fail "unknown fetch option: $1" ;;
     esac
     shift
@@ -1363,6 +1420,11 @@ cmd_fetch() {
   if [[ ${SETTINGS[lockScreen]} == true && $lock_state != applied ]] ||
      [[ ${SETTINGS[lockScreen]} != true && -n $lock_state && $lock_state != off ]]; then
     sync_lock_screen true
+  elif [[ ${SETTINGS[lockScreen]} == true && -f $LOCK_DESIGN_FILE ]] &&
+       ! cmp -s "$LOCK_DESIGN_SRC" "$LOCK_DESIGN_FILE"; then
+    # An upgrade shipped a new design: refresh our untouched copy now rather
+    # than with tomorrow's picture. An edited copy is left alone.
+    lock_design_install || true
   fi
 
   # Once a day at most; free on every other tick.
@@ -1384,6 +1446,8 @@ cmd_fetch() {
      [[ $(archive_get mode) == "$mode" ]] &&
      [[ $(archive_get extractMode) == "${SETTINGS[extractMode]}" ]] &&
      [[ $(archive_get wanted) == "$(archive_count)" ]]; then
+    # Nothing new from Bing, but the hour or the weather may have moved on.
+    scene_sync
     return 0
   fi
 
@@ -1457,9 +1521,14 @@ cmd_fetch() {
       esac
     fi
 
+    # With the living scene on, the desktop gets this hour's frame of the new
+    # picture (below) instead of the original, without the original flashing
+    # up first.
+    local bg_image="$image"
+    scene_enabled && relight_available && bg_image=""
     if [[ $theme_status == applied ]]; then
-      apply_theme_and_background "$image" || theme_status="apply-failed"
-    else
+      apply_theme_and_background "$image" "$bg_image" || theme_status="apply-failed"
+    elif [[ -n $bg_image ]]; then
       omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
     fi
   fi
@@ -1471,6 +1540,26 @@ cmd_fetch() {
     mode="$mode" modeSetting="${SETTINGS[mode]}" extractMode="${SETTINGS[extractMode]}" \
     applyTheme="${SETTINGS[applyTheme]}" theme="$theme_status" resolution="$resolution" \
     nextCheck="$next_check" nextImage="$next_image" updatedAt="$(now_iso)"
+
+  # The living scene. A new picture brings its own story and coordinates
+  # (Bing's homepage model), then this hour's frame goes on the desktop; if
+  # that cannot happen, the original does, as it always did.
+  if scene_enabled; then
+    if (( changed )) || [[ $(state_get storyFor) != "$image_id" ]]; then
+      scene_update_story "$market" "$META_STARTDATE"
+      write_state storyFor="$image_id"
+    fi
+    if (( changed )); then
+      # Yesterday's frame must not pass for today's if this sync fails.
+      write_state sceneImage=""
+      scene_sync --own
+      [[ $(state_get sceneImage) == "${image%.jpg}"-live-??.jpg ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
+    else
+      scene_sync
+    fi
+  else
+    scene_sync
+  fi
 
   # A new picture needs new art. Setting changes were handled above.
   if (( changed )) && [[ ${SETTINGS[screensaver]} == true ]]; then
@@ -1568,12 +1657,80 @@ cmd_next() {
   date -d "@$next"
 }
 
+# `bing-wallpaper scene [--ahead] [--at EPOCH]`
+cmd_scene() {
+  local ahead=0 args=()
+  while (( $# )); do
+    case "$1" in
+      --ahead) ahead=1 ;;
+      --at) [[ ${2:-} =~ ^[0-9]{9,11}$ ]] || fail "--at takes epoch seconds"; args+=(--at "$2"); shift ;;
+      *) fail "unknown scene option: $1" ;;
+    esac
+    shift
+  done
+  need curl jq
+  if (( ahead )); then
+    scene_ahead
+  else
+    scene_sync "${args[@]}"
+  fi
+}
+
+# `bing-wallpaper day [--sky clear|cloudy|overcast|fog|rain|snow|storm] [FILE]`
+cmd_day() {
+  local sky="" out=""
+  while (( $# )); do
+    case "$1" in
+      --sky) [[ ${2:-} =~ ^(clear|cloudy|overcast|fog|rain|snow|storm)$ ]] || fail "--sky takes clear|cloudy|overcast|fog|rain|snow|storm"; sky="$2"; shift ;;
+      -*) fail "unknown day option: $1" ;;
+      *) out="$1" ;;
+    esac
+    shift
+  done
+  need jq
+  relight_available || fail "the preview needs ImageMagick (bing-wallpaper install-deps)"
+  out=${out:-$SCENE_DIR/today.jpg}
+  mkdir -p "$(dirname "$out")"
+  scene_day_sheet "$out" "$sky" || fail "could not render the day"
+  echo "$out"
+}
+
+# `bing-wallpaper ai-key <provider> [--remove]` / `ai-key status`
+cmd_ai_key() {
+  local provider="${1:-}" p
+  need jq
+  case "$provider" in
+    status | "")
+      for p in $AI_PROVIDERS; do
+        if ai_has_key "$p"; then echo "$p: stored"; else echo "$p: none"; fi
+      done
+      return 0 ;;
+  esac
+  ai_valid_provider "$provider" || fail "usage: bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]  (key on stdin)"
+  if [[ ${2:-} == --remove ]]; then
+    ai_remove_key "$provider"
+  else
+    [[ -t 0 ]] && log "Paste the $provider API key and press Enter (it is not echoed):"
+    if [[ -t 0 ]]; then
+      local key
+      IFS= read -rs key || true
+      printf '%s\n' "$key" | ai_set_key "$provider" || exit 1
+    else
+      ai_set_key "$provider" || exit 1
+    fi
+    # A new key deserves a fresh try today.
+    [[ -s $SCENE_USAGE ]] && "$JQ" -c --arg k "paused-$provider" 'del(.[$k])' "$SCENE_USAGE" >"$SCENE_USAGE.tmp" &&
+      "$MV" -f "$SCENE_USAGE.tmp" "$SCENE_USAGE"
+  fi
+  scene_sync >/dev/null 2>&1 || true
+}
+
 main() {
   local cmd="${1:-fetch}"
   shift || true
   # Cap what the service can be made to buffer. Only the subcommands it drives:
   # a caller asking for status or archive JSON gets all of it.
-  case "$cmd" in fetch | apply | parallax) bound_output ;; esac
+  case "$cmd" in fetch | apply | parallax | scene) bound_output ;; esac
   load_settings
   case "$cmd" in
     fetch) cmd_fetch "$@" ;;
@@ -1592,6 +1749,11 @@ main() {
       if [[ $1 == lockScreen ]]; then
         load_settings
         sync_lock_screen true
+      fi
+      if [[ $1 == scene* || $1 == units || $1 == ai* ]]; then
+        load_settings
+        need jq
+        scene_sync
       fi
       ;;
     open) cmd_open "$@" ;;
@@ -1613,8 +1775,11 @@ main() {
       fi
       ;;
     parallax) cmd_parallax "$@" ;;
-    -h | --help | help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) fail "unknown command '$cmd' (fetch|apply|archive|status|settings|set|open|backgrounds|next|install-deps|lock-screen|check-update|parallax)" ;;
+    scene) cmd_scene "$@" ;;
+    day) cmd_day "$@" ;;
+    ai-key) cmd_ai_key "$@" ;;
+    -h | --help | help) usage ;;
+    *) fail "unknown command '$cmd' (fetch|apply|archive|status|settings|set|open|backgrounds|next|install-deps|lock-screen|check-update|parallax|scene|day|ai-key)" ;;
   esac
 }
 

@@ -1,0 +1,39 @@
+#!/bin/bash
+# A stand-in for curl, for tests/test-ai.sh. Records its argv (printf %q, one
+# line per call) in $MOCK_DIR/argv.log, keeps a copy of each request body and
+# header file, and answers from files the test prepared:
+#
+#   $MOCK_DIR/<api>.status.<n>  HTTP status of the n-th call (default: <api>.status, then 200)
+#   $MOCK_DIR/<api>.body.<n>    response body of the n-th call (default: <api>.body)
+#   $MOCK_DIR/<api>.extra       extra response header lines
+#
+# <api> is claude, gemini or openai by the URL's host; <n> counts calls per
+# api in $MOCK_DIR/<api>.count. Never touches the network.
+log="$MOCK_DIR/argv.log"; printf '%q ' "$@" >>"$log"; echo >>"$log"
+dump=""; url=""; body=""; hdr=""
+while (( $# )); do
+  case "$1" in
+    -D) dump="$2"; shift 2 ;;
+    -H) [[ $2 == @* ]] && hdr="${2#@}"; shift 2 ;;
+    --data-binary) body="${2#@}"; shift 2 ;;
+    -F|--max-time|--connect-timeout|--proto|--max-filesize) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  https://api.anthropic.com/*) k=claude ;;
+  https://generativelanguage.googleapis.com/*) k=gemini ;;
+  https://api.openai.com/*) k=openai ;;
+  *) k=other ;;
+esac
+n=$(cat "$MOCK_DIR/$k.count" 2>/dev/null || echo 0); n=$((n+1)); echo $n >"$MOCK_DIR/$k.count"
+[[ -n $body ]] && cp "$body" "$MOCK_DIR/$k.req.$n.json"
+[[ -n $hdr ]] && cp "$hdr" "$MOCK_DIR/$k.hdr.$n"
+st=$(cat "$MOCK_DIR/$k.status.$n" 2>/dev/null || cat "$MOCK_DIR/$k.status" 2>/dev/null || echo 200)
+[[ -n $dump ]] || dump=/dev/null
+printf 'HTTP/2 %s\r\ncontent-type: application/json\r\n' "$st" >"$dump"
+[[ -f $MOCK_DIR/$k.extra ]] && cat "$MOCK_DIR/$k.extra" >>"$dump"
+printf '\r\n' >>"$dump"
+if [[ -f $MOCK_DIR/$k.body.$n ]]; then cat "$MOCK_DIR/$k.body.$n"; else cat "$MOCK_DIR/$k.body" 2>/dev/null; fi
+exit 0

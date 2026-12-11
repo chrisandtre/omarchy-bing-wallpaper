@@ -1,0 +1,678 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # PIC_* and SC_* are shared with the other scene files
+#
+# scene.sh -- the living scene: today's picture as it would look right now.
+# Sourced by bin/bing-wallpaper after scene-data.sh, relight.sh and ai.sh.
+#
+# Every hour (and on every fetch) scene_sync works out where "now" is -- the
+# sun's height and side of the sky, the weather -- for either the user's place
+# (sceneClock=here, the default) or the picture's own (sceneClock=scene), and
+# puts a frame for that hour on the desktop:
+#
+#   * an AI keyframe for this part of the day and this sky, fine-graded to the
+#     exact hour, when one exists (lib/ai.sh makes them, ahead of time);
+#   * otherwise the local engine's relight of the original (lib/relight.sh).
+#
+# It writes scene.json for the living layer and the panel. Frames go to
+# $SCENE_DIR/<imageId>/; the one on screen is linked into the theme's
+# backgrounds folder so Omarchy, its lock screen and its picker all see it.
+#
+# AI work never happens inside a fetch: it runs as `bing-wallpaper scene
+# --ahead`, a separate, lower-priority job the service starts after a fetch
+# when scene.json asks for it, so a slow image model never holds up switching
+# pictures or the theme.
+
+SCENE_FILE="$STATE_DIR/scene.json"
+SCENE_LOCK="${XDG_RUNTIME_DIR:-/tmp}/bing-wallpaper-scene.lock"
+SCENE_AHEAD_LOCK="${XDG_RUNTIME_DIR:-/tmp}/bing-wallpaper-ahead.lock"
+SCENE_USAGE="$SCENE_DIR/ai-usage.json"
+SCENE_KEEP_FRAMES=30             # a day and a bit of hourly frames
+SCENE_AHEAD_SECONDS=400          # stop starting AI work after this long
+SCENE_AHEAD_CUTOFF=540           # and cut every AI request off here (the shell kills at 600)
+CURRENT_BACKGROUND_LINKS=(
+  "$STATE_HOME/omarchy/current/background"
+  "$CONFIG_HOME/omarchy/current/background"
+)
+
+scene_enabled() { [[ ${SETTINGS[scene]} == true ]]; }
+
+# ------------------------------------------------------------ the picture
+
+# Today's picture as the scene sees it. Sets PIC_IMAGE PIC_ID PIC_TITLE
+# PIC_COPYRIGHT PIC_HEADLINE PIC_DESC PIC_LAT PIC_LON PIC_PLACE PIC_DIR.
+scene_pic_from_state() {
+  local state
+  state=$(read_state)
+  PIC_IMAGE=$("$JQ" -r '.image // ""' <<<"$state")
+  PIC_ID=$("$JQ" -r '.imageId // ""' <<<"$state")
+  PIC_TITLE=$("$JQ" -r '.title // ""' <<<"$state")
+  PIC_COPYRIGHT=$("$JQ" -r '.copyright // ""' <<<"$state")
+  PIC_HEADLINE=$("$JQ" -r '.headline // ""' <<<"$state")
+  PIC_DESC=$("$JQ" -r '.description // ""' <<<"$state")
+  PIC_LAT=$("$JQ" -r '.lat // ""' <<<"$state")
+  PIC_LON=$("$JQ" -r '.lon // ""' <<<"$state")
+  PIC_PLACE=$("$JQ" -r '.mapPlace // ""' <<<"$state")
+  scene_pic_dir
+}
+
+scene_pic_dir() {
+  PIC_DIR=""
+  [[ $PIC_ID =~ ^[A-Za-z0-9_.-]{1,120}$ && -s $PIC_IMAGE ]] || return 1
+  PIC_DIR="$SCENE_DIR/$PIC_ID"
+}
+
+# Bing's homepage model carries what the archive API does not: the headline,
+# the story, and the picture's coordinates (in its map link). One request per
+# market per day, capped like every other read.
+BING_MODEL_MAX_BYTES=1048576
+scene_bing_model() {
+  local market="$1" day="$2" cache tmp
+  mkdir -p "$SCENE_CACHE"
+  cache="$SCENE_CACHE/model-$market.json"
+  if [[ ! -s $cache ]] || ! "$JQ" -e --arg d "$day" '[.MediaContents[]? | select(.Ssd == $d)] | length > 0' "$cache" >/dev/null 2>&1; then
+    # Once an hour at most when today's entry is missing.
+    if [[ -f $cache.attempt ]] && (( $(now_epoch) - $("$STAT" -c %Y "$cache.attempt" 2>/dev/null || echo 0) < 3600 )); then
+      :
+    else
+      : >"$cache.attempt"
+      tmp=$(mktemp "$SCENE_CACHE/model.XXXXXX") || return 1
+      if fetch_bounded "$BING_HOST/hp/api/model?mkt=$market" "$tmp" "$BING_MODEL_MAX_BYTES" 20 &&
+         "$JQ" -e '(.MediaContents | type) == "array"' "$tmp" >/dev/null 2>&1; then
+        "$MV" "$tmp" "$cache"
+      else
+        rm -f "$tmp"
+      fi
+    fi
+  fi
+  [[ -s $cache ]] || return 1
+  # headline, description, lat, lon, place -- as one compact object.
+  "$JQ" -c --arg d "$day" '
+    def str: if type == "string" then gsub("[[:cntrl:]]"; " ") else "" end;
+    [.MediaContents[]? | select(.Ssd == $d)][0] // empty
+    | .ImageContent // {} | . as $c
+    | ((.MapLink.Url // "") | str) as $map
+    | ($map | capture("/(?<lat>-?[0-9]{1,2}\\.[0-9]+),(?<lon>-?[0-9]{1,3}\\.[0-9]+)/") // {}) as $ll
+    | ($map | capture("pp=[^;&]*;[^;&]*;(?<place>[^&]*)") // {}) as $pp
+    | {headline: ($c.Headline | str | .[:300]), description: ($c.Description | str | .[:3000]),
+       lat: ($ll.lat // ""), lon: ($ll.lon // ""),
+       mapPlace: (($pp.place // "") | gsub("%20"; " ") | gsub("%2C"; ",") | gsub("[^[:alnum:] ,.()'"'"'-]"; "") | .[:120])}
+  ' "$cache" 2>/dev/null
+}
+
+# Fill the scene fields of state.json for the picture on screen.
+scene_update_story() {
+  local market="$1" startdate="$2" model lat lon
+  model=$(scene_bing_model "$market" "$startdate") || return 0
+  [[ -n $model ]] || return 0
+  lat=$("$JQ" -r '.lat' <<<"$model"); lon=$("$JQ" -r '.lon' <<<"$model")
+  scene_valid_coords "$lat" "$lon" || { lat=""; lon=""; }
+  write_state headline="$("$JQ" -r '.headline' <<<"$model")" description="$("$JQ" -r '.description' <<<"$model")" \
+    lat="$lat" lon="$lon" mapPlace="$("$JQ" -r '.mapPlace' <<<"$model")"
+}
+
+# ---------------------------------------------------------------- the hour
+
+# Local UTC offset for the place, in seconds: Open-Meteo's when we have it,
+# the system's for "here", else the longitude's.
+scene_utc_offset() {
+  local off z
+  off=$("$JQ" -r '.utc_offset_seconds // empty' "$SCENE_CACHE/weather.json" 2>/dev/null)
+  if [[ $off =~ ^-?[0-9]+$ && $(cat "$SCENE_CACHE/weather.key" 2>/dev/null) == "$(scene_round2 "$LOC_LAT"),$(scene_round2 "$LOC_LON")" ]]; then
+    printf '%s' "$off"; return
+  fi
+  if [[ $LOC_CLOCK == here ]]; then
+    z=$(date +%z)
+    printf '%s' "$(( ${z:0:1}1 * (10#${z:1:2} * 3600 + 10#${z:3:2} * 60) ))"
+    return
+  fi
+  "$AWK" -v lon="$LOC_LON" 'BEGIN { printf "%d", int((lon + (lon < 0 ? -7.5 : 7.5)) / 15) * 3600 }'
+}
+
+# Everything about one instant at the scene's place. Sets
+#   SC_ELEV SC_AZ SC_MORNING SC_ANCHOR SC_ANCHOR_ELEV SC_OFFSET
+#   SC_CLASS SC_INTEN SC_COVER SC_LABEL SC_TEMP SC_WIND SC_WINDDIR SC_CODE SC_WX (1 when weather is real)
+#   SUN_* (see sun_day)
+scene_compute() {
+  local at="$1" w code cover precip snow temp vis wind dir
+  SC_OFFSET=$(scene_utc_offset)
+  read -r SC_ELEV SC_AZ < <(sun_pos "$LOC_LAT" "$LOC_LON" "$at")
+  sun_day "$LOC_LAT" "$LOC_LON" "$at" "$SC_OFFSET" || return 1
+  SC_MORNING=0
+  "$AWK" -v a="$at" -v n="$SUN_NOON" 'BEGIN { exit !(a < n) }' && SC_MORNING=1
+  SC_ANCHOR=$(scene_anchor "$SC_ELEV" "$SC_MORNING" "$SUN_MAX")
+  SC_ANCHOR_ELEV=$(scene_anchor_elevation "$SC_ANCHOR" "$SUN_MAX")
+
+  SC_WX=0 SC_CLASS=clear SC_INTEN=0 SC_COVER=0.15 SC_LABEL="" SC_TEMP="" SC_WIND=0 SC_WINDDIR=0 SC_CODE=""
+  if w=$(scene_weather_at "$at"); then
+    read -r code cover precip snow temp vis wind dir _ _ <<<"$w"
+    read -r SC_CLASS SC_INTEN SC_COVER SC_LABEL <<<"$(scene_wmo "$code" "$cover" "$precip" "$snow" "$vis")"
+    SC_WX=1 SC_CODE=$code SC_TEMP=$temp SC_WIND=$wind SC_WINDDIR=$dir
+  fi
+}
+
+# --------------------------------------------------------------- the frame
+
+scene_hour_key() { date -u -d "@$1" +%Y%m%d%H; }
+
+# Which photograph phase the original shows: the bible's verdict, else a guess
+# from Bing's words and the picture's brightness.
+scene_shot() {
+  local shot lum
+  shot=$("$JQ" -r '.shotPhase // empty' "$PIC_DIR/bible.json" 2>/dev/null)
+  if [[ ! $shot =~ ^(night|dusk|golden|day)$ ]]; then
+    lum=$("$AWK" -F= '$1 == "meanLum" { print $2 }' "$PIC_DIR/analysis.env" 2>/dev/null)
+    shot=$(relight_shot_phase "$PIC_TITLE" "$PIC_HEADLINE" "$PIC_DESC" "${lum:-0.5}")
+  fi
+  printf '%s' "$shot"
+}
+
+# A precipitation class the living layer animates gets a frame without baked
+# streaks or flakes.
+scene_layer_animates() {
+  [[ ${SETTINGS[sceneLayer]} == true ]] && [[ $1 =~ ^(rain|snow|storm)$ ]]
+}
+
+scene_render_width() {
+  local w
+  w=$("$AWK" -F= '$1 == "width" { print $2 }' "$PIC_DIR/analysis.env" 2>/dev/null)
+  [[ $w =~ ^[0-9]+$ ]] || w=3840
+  (( w > 3840 )) && w=3840
+  printf '%s' "$w"
+}
+
+# Render (or reuse) the frame for the hour containing AT. Sets SCENE_FRAME,
+# SCENE_ENGINE (ai|local), SCENE_SIG and the SC_* values of scene_compute --
+# call it directly, not in $(...), or those are lost with the subshell.
+scene_frame_for() {
+  local at="$1" mid hk frame key sig shot clean="" width seed
+  SCENE_FRAME=""
+  mid=$(( at / 3600 * 3600 + 1800 ))
+  scene_compute "$mid" || return 1
+  hk=$(scene_hour_key "$mid")
+  frame="$PIC_DIR/frame-$hk.jpg"
+  key="$PIC_DIR/key-$SC_ANCHOR-$SC_CLASS.jpg"
+  scene_layer_animates "$SC_CLASS" && clean=clean
+  if [[ -s $key ]]; then
+    SCENE_ENGINE=ai
+    sig="ai $SC_ANCHOR $SC_CLASS $("$STAT" -c %Y "$key")"
+  else
+    SCENE_ENGINE=local
+    sig="local $SC_ANCHOR $SC_CLASS $("$AWK" -v e="$SC_ELEV" -v c="$SC_COVER" -v i="$SC_INTEN" 'BEGIN { printf "%.1f %.2f %.2f", e, c, i }') $clean"
+  fi
+  SCENE_SIG=$sig
+  if [[ -s $frame && $(cat "$frame.sig" 2>/dev/null) == "$sig" ]]; then
+    SCENE_FRAME=$frame; return 0
+  fi
+  width=$(scene_render_width)
+  if [[ $SCENE_ENGINE == ai ]]; then
+    relight_finegrade "$key" "$SC_ELEV" "$SC_ANCHOR_ELEV" "$SC_MORNING" "$frame" || return 1
+  else
+    shot=$(scene_shot)
+    seed=$(( 10#${hk:6:4} % 997 + 11 ))
+    relight_render "$PIC_IMAGE" "$PIC_DIR" "$SC_ELEV" "$SC_MORNING" "$SC_CLASS" "$SC_COVER" "$SC_INTEN" \
+      "$shot" "$seed" "$frame" "$width" "$clean" || return 1
+  fi
+  printf '%s' "$sig" >"$frame.sig"
+  mkdir -p "$PIC_DIR/thumbs"
+  relight_thumb "$frame" "$PIC_DIR/thumbs/frame-$hk.jpg" || true
+  SCENE_FRAME=$frame
+}
+
+# --------------------------------------------------------- the background
+
+# The file Omarchy draws now, resolved.
+scene_current_background() {
+  local link
+  for link in "${CURRENT_BACKGROUND_LINKS[@]}"; do
+    [[ -e $link || -L $link ]] && { readlink -f "$link"; return 0; }
+  done
+  return 1
+}
+
+# Ours means a picture of this plugin's: one in the Bing theme's folder.
+# Ours to change: a living-scene frame, or today's picture as the plugin set
+# it. An older Bing picture the user went back to (omarchy theme bg next) is
+# their choice and stays. Paths are compared resolved, so a symlinked config
+# folder (stow, a linked $HOME) still matches.
+scene_background_is_ours() {
+  local cur dir
+  cur=$(scene_current_background) || return 0   # nothing set yet: ours to set
+  dir=$(readlink -f -- "$SCENE_DIR" 2>/dev/null) && [[ -n $dir && $cur == "$dir"/* ]] && return 0
+  dir=$(readlink -f -- "$BACKGROUNDS_DIR" 2>/dev/null) && [[ -n $dir && $cur == "$dir"/*-live-??.jpg ]] && return 0
+  [[ -n $PIC_IMAGE && $cur == "$(readlink -f -- "$PIC_IMAGE" 2>/dev/null)" ]]
+}
+
+# Put a frame on the desktop under a per-hour name in the theme's folder
+# (Omarchy's renderer and lock screen key images by path), removing the
+# previous hour's copy. Prints the path set.
+scene_set_background() {
+  local frame="$1" hk="$2" live old
+  live="$BACKGROUNDS_DIR/${PIC_IMAGE##*/}"
+  live="${live%.jpg}-live-${hk:8:2}.jpg"
+  if [[ ! $frame -ef $live ]] && ! cmp -s "$frame" "$live" 2>/dev/null; then
+    ln -f "$frame" "$live.part" 2>/dev/null || cp -f "$frame" "$live.part" || return 1
+    "$MV" -f "$live.part" "$live" || return 1
+  fi
+  if [[ $(scene_current_background) != "$(readlink -f -- "$live")" ]]; then
+    omarchy-theme-bg-set "$live" >/dev/null 2>&1 || return 1
+  fi
+  for old in "$BACKGROUNDS_DIR"/*-live-??.jpg; do
+    [[ -f $old && $old != "$live" ]] && rm -f -- "$old"
+  done
+  printf '%s' "$live"
+}
+
+# Hand the desktop back to the original picture (scene turned off).
+scene_restore_background() {
+  local old cur
+  cur=$(scene_current_background)
+  if [[ $cur == *-live-??.jpg && $cur == "$(readlink -f -- "$BACKGROUNDS_DIR")"/* && -s $PIC_IMAGE ]]; then
+    omarchy-theme-bg-set "$PIC_IMAGE" >/dev/null 2>&1 || true
+  fi
+  for old in "$BACKGROUNDS_DIR"/*-live-??.jpg; do
+    [[ -f $old ]] && rm -f -- "$old"
+  done
+  write_state sceneImage=""
+}
+
+# ------------------------------------------------------------ AI bookkeeping
+
+scene_ai_usage() {
+  local today
+  today=$(date +%F)
+  "$JQ" -c --arg d "$today" 'if .date == $d then . else {date: $d, images: 0, claude: 0} end' "$SCENE_USAGE" 2>/dev/null ||
+    printf '{"date":"%s","images":0,"claude":0}' "$today"
+}
+
+scene_ai_count() {
+  local what="$1" usage tmp
+  mkdir -p "$SCENE_DIR"
+  usage=$(scene_ai_usage)
+  tmp=$(mktemp "$SCENE_DIR/usage.XXXXXX") || return 1
+  "$JQ" -c --arg w "$what" '.[$w] = ((.[$w] // 0) + 1)' <<<"$usage" >"$tmp" && "$MV" "$tmp" "$SCENE_USAGE"
+}
+
+scene_ai_note() {
+  local key="$1" value="$2" usage tmp
+  usage=$(scene_ai_usage)
+  tmp=$(mktemp "$SCENE_DIR/usage.XXXXXX") || return 1
+  "$JQ" -c --arg k "$key" --arg v "$value" '.[$k] = $v' <<<"$usage" >"$tmp" && "$MV" "$tmp" "$SCENE_USAGE"
+}
+
+scene_ai_images_left() {
+  local used limit="${SETTINGS[aiDailyLimit]}"
+  used=$(scene_ai_usage | "$JQ" -r '.images // 0')
+  echo $(( limit - used ))
+}
+
+# The image provider in use, or nothing when AI is off, unkeyed, paused for
+# the day (quota, bad key) or out of today's budget.
+scene_ai_provider() {
+  local provider paused
+  [[ ${SETTINGS[sceneEngine]} == auto ]] || return 0
+  provider=$(ai_image_provider "${SETTINGS[aiProvider]}")
+  [[ -n $provider ]] || return 0
+  paused=$(scene_ai_usage | "$JQ" -r --arg p "$provider" '.["paused-" + $p] // empty')
+  [[ -n $paused ]] && return 0
+  (( $(scene_ai_images_left) > 0 )) || return 0
+  printf '%s' "$provider"
+}
+
+scene_ai_model() {
+  case "$1" in
+    gemini) printf '%s' "${SETTINGS[aiModel]:-auto}" | sed 's/^auto$/gemini-nano-banana-3/' ;;
+    openai) printf '%s' "${SETTINGS[aiModel]:-auto}" | sed 's/^auto$/gpt-image-2.6-sunburst/' ;;
+  esac
+}
+
+# Keyframes this picture still needs, soonest first: this hour's (anchor, sky)
+# as it is now, then one per later part of the day with the sky the forecast
+# gives most often in it -- a forecast that wavers between "clear" and
+# "cloudy" must not cost three paintings of the same night. Nothing past the
+# next Bing picture's arrival: those hours will show a different picture.
+scene_plan() {
+  local now="$1" t step=1800 end next first="" anchors=" " a c pair line
+  local -A count=() order=()
+  end=$(( now + 18 * 3600 ))
+  next=$(state_get nextImage)
+  [[ $next =~ ^[0-9]+$ ]] && (( next > now && next < end )) && end=$next
+  for (( t = now; t <= end; t += step )); do
+    scene_compute "$t" || continue
+    pair="$SC_ANCHOR-$SC_CLASS"
+    if [[ -z $first ]]; then
+      first=$pair
+      [[ -s $PIC_DIR/key-$pair.jpg || -e $PIC_DIR/key-$pair.failed ]] ||
+        printf '%s %s %s %s\n' "$SC_ANCHOR" "$SC_CLASS" "$t" "$SC_ELEV"
+      anchors+="$SC_ANCHOR "
+      continue
+    fi
+    [[ $anchors == *" $SC_ANCHOR "* ]] && continue
+    count[$pair]=$(( ${count[$pair]:-0} + 1 ))
+    [[ -n ${order[$SC_ANCHOR]:-} ]] || order[$SC_ANCHOR]="$t $SC_ELEV"
+  done
+  # Later anchors in the order they come up, each with its likeliest sky.
+  for line in $(for a in "${!order[@]}"; do printf '%s:%s\n' "${order[$a]%% *}" "$a"; done | sort -n); do
+    a=${line#*:}
+    local best="" bestn=0
+    for pair in "${!count[@]}"; do
+      [[ $pair == "$a"-* ]] || continue
+      (( count[$pair] > bestn )) && { best=$pair; bestn=${count[$pair]}; }
+    done
+    [[ -n $best ]] || continue
+    c=${best#"$a"-}
+    [[ -s $PIC_DIR/key-$best.jpg || -e $PIC_DIR/key-$best.failed ]] && continue
+    printf '%s %s %s\n' "$a" "$c" "${order[$a]}"
+  done
+}
+
+# Make one keyframe. Returns 0 when it exists afterwards.
+scene_make_keyframe() {
+  local provider="$1" anchor="$2" class="$3" at="$4" model prompt key hint="" verdict tries=0 rejected=0 season month
+  model=$(scene_ai_model "$provider")
+  key="$PIC_DIR/key-$anchor-$class.jpg"
+  month=$(date -d "@$at" +%-m)
+  season=$(scene_season "$LOC_LAT" "$month")
+  prompt=$(mktemp "$PIC_DIR/prompt.XXXXXX") || return 1
+  while (( tries < 2 )); do
+    tries=$(( tries + 1 ))
+    (( $(scene_ai_images_left) > 0 )) || break
+    # An image and a critique take a minute or two; do not start one late.
+    (( $(ai_time_left) >= 120 )) || break
+    ai_prompt "$PIC_DIR/bible.json" "$anchor" "$class" "$season" "$PIC_TITLE" "${PIC_PLACE:-$PIC_COPYRIGHT}" "$hint" "$prompt" || break
+    log "bing-wallpaper: painting $anchor / $class with $provider ($model)"
+    scene_ai_count images
+    if ! ai_relight "$provider" "$model" "$PIC_IMAGE" "$prompt" "$key.new.jpg" "$(scene_render_width)"; then
+      case "$AI_FAIL_KIND" in
+        blocked) : >"$PIC_DIR/key-$anchor-$class.failed"; scene_ai_note lastError "$AI_ERROR" ;;
+        auth) scene_ai_note "paused-$provider" "the $provider key was rejected"; scene_ai_note lastError "the $provider key was rejected" ;;
+        quota) scene_ai_note "paused-$provider" "$provider quota reached for today"; scene_ai_note lastError "$AI_ERROR" ;;
+        *) scene_ai_note lastError "${AI_ERROR:-the image request failed}" ;;
+      esac
+      log "bing-wallpaper: $provider: ${AI_ERROR:-failed}"
+      break
+    fi
+    # The critic is a filter, not a gate: if it cannot judge, the frame stands.
+    if [[ ${SETTINGS[aiCritic]} == true ]] && ai_has_key anthropic && [[ -s $PIC_DIR/bible.json ]]; then
+      scene_ai_count claude
+      verdict=$(ai_critic "$PIC_IMAGE" "$key.new.jpg" "${SETTINGS[aiClaudeModel]}" "$PIC_DIR/bible.json" "$anchor" "$class")
+      if (( $? == 1 )); then
+        hint=${verdict:-"Keep the composition and every structure exactly as in the original."}
+        rejected=$(( rejected + 1 ))
+        log "bing-wallpaper: the critic sent $anchor / $class back: $hint"
+        rm -f "$key.new.jpg"
+        continue
+      fi
+    fi
+    "$MV" -f "$key.new.jpg" "$key"
+    scene_ai_note lastError ""
+    rm -f "$prompt"
+    return 0
+  done
+  rm -f "$prompt" "$key.new.jpg"
+  # Two rejections: the local engine is better than a wrong picture today.
+  (( rejected >= 2 )) && : >"$PIC_DIR/key-$anchor-$class.failed"
+  return 1
+}
+
+# ------------------------------------------------------------- scene.json
+
+scene_write_json() {
+  local frame="$1" live="$2" at="$3" ai_state="$4" want_ahead="$5" tmp captions
+  scene_is_number "$SC_ELEV" || SC_ELEV=0
+  scene_is_number "$SC_AZ" || SC_AZ=0
+  scene_is_number "$SC_COVER" || SC_COVER=0
+  scene_is_number "$SC_INTEN" || SC_INTEN=0
+  [[ $SC_OFFSET =~ ^-?[0-9]+$ ]] || SC_OFFSET=0
+  local day_json
+  mkdir -p "$STATE_DIR"
+  captions="{}"
+  [[ -s $PIC_DIR/bible.json ]] && captions=$("$JQ" -c '.captions // {}' "$PIC_DIR/bible.json" 2>/dev/null || echo '{}')
+  # Today's filmstrip: every frame of this picture, oldest first.
+  day_json=$(
+    for f in "$PIC_DIR"/thumbs/frame-??????????.jpg; do
+      [[ -f $f ]] || continue
+      hk=${f##*/frame-}; hk=${hk%.jpg}
+      printf '%s\t%s\t%s\n' "$hk" "$f" "$(cat "$PIC_DIR/frame-$hk.jpg.sig" 2>/dev/null)"
+    done | "$JQ" -Rsc 'split("\n") | map(select(length > 0) | split("\t") | (.[2] // "") as $raw | ($raw | split(" ")) as $sig |
+        {hour: .[0], at: (.[0] | strptime("%Y%m%d%H") | mktime), thumb: .[1],
+         engine: ($sig[0] // ""), phase: ($sig[1] // ""), sky: ($sig[2] // ""),
+         revision: ($raw | gsub("[^A-Za-z0-9.-]"; "_"))}) | .[-24:]'
+  )
+  # "auto" units: Fahrenheit for the en-US market, Celsius elsewhere -- the
+  # panel's rule, resolved here so the desktop caption cannot differ.
+  local units="${SETTINGS[units]}"
+  [[ $units == auto ]] && { [[ ${SETTINGS[market]} == en-US ]] && units=imperial || units=metric; }
+  # The sky, for the living layer's stars and fog.
+  local skymask="" horizon skyok
+  skyok=$("$AWK" -F= '$1 == "skyOk" { print $2 }' "$PIC_DIR/analysis.env" 2>/dev/null)
+  horizon=$("$AWK" -F= '$1 == "horizon" { print $2 + 0 }' "$PIC_DIR/analysis.env" 2>/dev/null)
+  if [[ $skyok == 1 ]]; then
+    skymask="$PIC_DIR/skymask.png"
+    [[ -s $skymask ]] || magick "$PIC_DIR/sky.pgm" -resize '960x540!' -blur 0x4 "$skymask.part.png" 2>/dev/null &&
+      "$MV" -f "$skymask.part.png" "$skymask" 2>/dev/null || skymask=""
+    [[ -s $skymask ]] || skymask=""
+  fi
+  tmp=$(mktemp "$STATE_DIR/scene.XXXXXX") || return 1
+  "$JQ" -n \
+    --arg title "$PIC_TITLE" --arg copyright "$PIC_COPYRIGHT" --arg skymask "$skymask" --argjson horizon "${horizon:-0.4}" \
+    --arg imageId "$PIC_ID" --arg frame "$frame" --arg live "${live:+$(readlink -f -- "$live")}" --arg original "$PIC_IMAGE" \
+    --arg engine "$SCENE_ENGINE" --arg clock "$LOC_CLOCK" --arg place "$LOC_NAME" --arg source "$LOC_SOURCE" \
+    --arg anchor "$SC_ANCHOR" --arg sky "$SC_CLASS" --arg label "$SC_LABEL" \
+    --argjson at "$at" --argjson elev "$SC_ELEV" --argjson az "$SC_AZ" --argjson morning "$SC_MORNING" \
+    --argjson cover "$SC_COVER" --argjson inten "$SC_INTEN" --arg temp "$SC_TEMP" --arg wind "$SC_WIND" --arg winddir "$SC_WINDDIR" \
+    --argjson wx "$SC_WX" --argjson offset "$SC_OFFSET" \
+    --arg rise "$SUN_RISE" --arg set "$SUN_SET" --arg polar "$SUN_POLAR" \
+    --argjson captions "$captions" --argjson day "${day_json:-[]}" \
+    --argjson ai "$ai_state" --argjson ahead "$want_ahead" \
+    --arg layer "${SETTINGS[sceneLayer]}" --arg motion "${SETTINGS[sceneMotion]}" --arg showCaption "${SETTINGS[sceneCaption]}" \
+    --arg units "$units" --arg sig "$SCENE_SIG" '
+    def num: tonumber? // null;
+    {
+      version: 1, enabled: true,
+      imageId: $imageId, frame: $frame, background: $live, original: $original,
+      engine: $engine, at: $at, updatedAt: now | floor,
+      revision: ($sig | gsub("[^A-Za-z0-9.-]"; "_")),
+      clock: $clock, place: $place, placeSource: $source, utcOffset: $offset,
+      sun: {elevation: $elev, azimuth: $az, morning: ($morning == 1), phase: $anchor,
+            sunrise: ($rise | num), sunset: ($set | num), polar: $polar},
+      weather: (if $wx == 1 then {sky: $sky, label: $label, cover: $cover, intensity: $inten,
+                 temperature: ($temp | num), wind: ($wind | num), windDirection: ($winddir | num),
+                 source: "Open-Meteo.com"} else null end),
+      title: $title,
+      picturePlace: ($copyright | sub("\\s*\\(©[^)]*\\)\\s*$"; "")),
+      credit: (($copyright | capture("\\((?<c>©[^)]*)\\)") // {c: ""}).c),
+      caption: ($captions[$anchor] // ""),
+      skyMask: $skymask, horizon: $horizon,
+      layer: {
+        enabled: ($layer == "true"), motion: ($motion == "true"), caption: ($showCaption == "true"),
+        rain: (if $sky == "rain" then $inten elif $sky == "storm" then ([$inten, 0.7] | max) else 0 end),
+        snow: (if $sky == "snow" then $inten else 0 end),
+        fog: (if $sky == "fog" then ([0.35 + 0.5 * $inten, 0.85] | min) else 0 end),
+        lightning: ($sky == "storm"),
+        stars: (if $skymask != "" and $elev < -10 and $cover < 0.5 then (1 - $cover * 2) else 0 end),
+        wind: (($wind | num // 0) as $w | ($winddir | num // 0) as $d
+               | ([[$w / 40, 1] | min, 0] | max) * (if (($d + 360) % 360) < 180 then -1 else 1 end)),
+        units: $units
+      },
+      day: $day,
+      ai: $ai, wantsAhead: $ahead
+    }' >"$tmp" && "$MV" "$tmp" "$SCENE_FILE"
+}
+
+scene_ai_state() {
+  local provider="$1"
+  "$JQ" -nc --argjson usage "$(scene_ai_usage)" --arg provider "$provider" \
+    --arg want "${SETTINGS[aiProvider]}" --argjson limit "${SETTINGS[aiDailyLimit]}" \
+    --arg anthropic "$(ai_has_key anthropic && echo 1)" --arg gemini "$(ai_has_key gemini && echo 1)" \
+    --arg openai "$(ai_has_key openai && echo 1)" --arg engine "${SETTINGS[sceneEngine]}" '
+    {provider: $provider, setting: $want, engine: $engine,
+     keys: {anthropic: ($anthropic == "1"), gemini: ($gemini == "1"), openai: ($openai == "1")},
+     imagesToday: ($usage.images // 0), claudeToday: ($usage.claude // 0), limit: $limit,
+     lastError: ($usage.lastError // ""),
+     paused: ([$usage | to_entries[] | select(.key | startswith("paused-")) | .value] | first // "")}'
+}
+
+scene_write_disabled() {
+  local tmp
+  mkdir -p "$STATE_DIR"
+  tmp=$(mktemp "$STATE_DIR/scene.XXXXXX") || return 1
+  "$JQ" -n --arg why "$1" '{version: 1, enabled: false, reason: $why, updatedAt: (now | floor)}' >"$tmp" && "$MV" "$tmp" "$SCENE_FILE"
+}
+
+# ------------------------------------------------------------------ prune
+
+scene_prune() {
+  local dir frames n
+  # Other pictures' folders, two days after they stop being today's.
+  for dir in "$SCENE_DIR"/*/; do
+    dir=${dir%/}
+    [[ -d $dir && $dir != "$PIC_DIR" && ${dir##*/} != cache ]] || continue
+    [[ $(find "$dir" -maxdepth 0 -mmin +2880 2>/dev/null) ]] && rm -rf -- "${dir:?}"
+  done
+  # This picture's hourly frames beyond the last day or so.
+  mapfile -t frames < <(ls -1 "$PIC_DIR"/frame-??????????.jpg 2>/dev/null | sort)
+  n=${#frames[@]}
+  if (( n > SCENE_KEEP_FRAMES )); then
+    local f
+    for f in "${frames[@]:0:n-SCENE_KEEP_FRAMES}"; do
+      rm -f -- "$f" "$f.sig" "$PIC_DIR/thumbs/${f##*/}"
+    done
+  fi
+  rm -f -- "$PIC_DIR"/*.part.jpg "$PIC_DIR"/key-*.new.jpg 2>/dev/null
+}
+
+# ------------------------------------------------------------------- sync
+
+# Put the right frame for this hour on screen. Cheap when nothing changed.
+#   scene_sync [--at EPOCH] [--no-apply] [--own]
+# shellcheck disable=SC2120  # the options come from bin/bing-wallpaper
+scene_sync() {
+  local at apply=1 own=0 frame live hk provider want_ahead=false
+  at=$(now_epoch)
+  while (( $# )); do
+    case "$1" in
+      --at) at="$2"; shift ;;
+      --no-apply) apply=0 ;;
+      --own) own=1 ;;   # the caller just made this picture the wallpaper
+    esac
+    shift
+  done
+  if ! scene_enabled; then
+    if [[ -s $SCENE_FILE ]] && "$JQ" -e '.enabled == true' "$SCENE_FILE" >/dev/null 2>&1; then
+      scene_pic_from_state
+      scene_restore_background
+      scene_write_disabled "off"
+    fi
+    return 0
+  fi
+  relight_available || { scene_write_disabled "imagemagick-missing"; log "bing-wallpaper: the living scene needs ImageMagick (bing-wallpaper install-deps)"; return 0; }
+  scene_pic_from_state || return 0
+
+  exec 7>"$SCENE_LOCK"
+  flock -w 60 7 || { log "bing-wallpaper: another scene render is running"; return 0; }
+
+  scene_resolve_location || { scene_write_disabled "no-location"; return 0; }
+  scene_weather_refresh "$LOC_LAT" "$LOC_LON" || true
+  relight_analyze "$PIC_IMAGE" "$PIC_DIR" || { scene_write_disabled "analysis-failed"; return 0; }
+
+  scene_frame_for "$at" || { log "bing-wallpaper: could not render this hour's scene"; flock -u 7; return 0; }
+  frame=$SCENE_FRAME
+  hk=$(scene_hour_key "$(( at / 3600 * 3600 + 1800 ))")
+  live=""
+  if (( apply )); then
+    if (( own )) || scene_background_is_ours; then
+      live=$(scene_set_background "$frame" "$hk") || live=""
+      [[ -n $live ]] && write_state sceneImage="$live"
+    fi
+  fi
+
+  provider=$(scene_ai_provider)
+  if [[ -n $provider ]] || scene_wants_bible; then
+    want_ahead=true
+  fi
+  scene_write_json "$frame" "$live" "$at" "$(scene_ai_state "$provider")" "$want_ahead"
+  scene_prune
+  flock -u 7
+  return 0
+}
+
+# Whether the AI pass still owes this picture a scene bible. sceneEngine=local
+# keeps everything on this computer; aiProvider=off still allows Claude.
+scene_wants_bible() {
+  [[ ${SETTINGS[sceneEngine]} == auto ]] && ai_has_key anthropic &&
+    [[ ! -s $PIC_DIR/bible.json && ! -e $PIC_DIR/bible.failed ]]
+}
+
+# The AI pass: the scene bible, then keyframes for this hour and the rest of
+# the day. Runs on its own (bing-wallpaper scene --ahead), never inside fetch.
+scene_ahead() {
+  local start provider line anchor class t made=0
+  scene_enabled || return 0
+  relight_available || return 0
+  scene_pic_from_state || return 0
+  exec 6>"$SCENE_AHEAD_LOCK"
+  flock -n 6 || { log "bing-wallpaper: the AI pass is already running"; return 0; }
+  start=$(now_epoch)
+  AI_DEADLINE=$(( start + SCENE_AHEAD_CUTOFF ))
+  scene_resolve_location || return 0
+  relight_analyze "$PIC_IMAGE" "$PIC_DIR" || return 0
+
+  # Only the picture's own place goes to Claude, never where the user is.
+  if scene_wants_bible; then
+    log "bing-wallpaper: asking Claude for the scene bible"
+    scene_ai_count claude
+    if ! ai_bible "$PIC_IMAGE" "$PIC_DIR/bible.json" "${SETTINGS[aiClaudeModel]}" "$PIC_TITLE" "$PIC_HEADLINE" \
+         "$PIC_DESC" "$PIC_COPYRIGHT" "$PIC_PLACE" "$(scene_shot)"; then
+      : >"$PIC_DIR/bible.failed"
+      scene_ai_note lastError "Claude: ${AI_ERROR:-no answer}"
+    fi
+  fi
+
+  while (( $(now_epoch) - start < SCENE_AHEAD_SECONDS )); do
+    provider=$(scene_ai_provider)
+    [[ -n $provider ]] || break
+    line=$(scene_plan "$(now_epoch)" | "$HEAD" -1)
+    [[ -n $line ]] || break
+    read -r anchor class t _ <<<"$line"
+    if scene_make_keyframe "$provider" "$anchor" "$class" "$t"; then
+      made=$(( made + 1 ))
+    elif [[ ! -e $PIC_DIR/key-$anchor-$class.failed ]]; then
+      # A passing failure (network, server): try again on a later tick.
+      break
+    fi
+    # Show the new keyframe straight away if it is this hour's.
+    scene_sync
+  done
+  (( made > 0 )) && log "bing-wallpaper: painted $made keyframe(s)"
+  scene_sync
+}
+
+# `bing-wallpaper day [--class C]`: render the whole of today, hour by hour,
+# into a contact sheet -- a preview of what the screen will do.
+scene_day_sheet() {
+  local out="$1" class="${2:-}" t start hk frame list=() f
+  scene_pic_from_state || { log "no picture yet; run fetch first"; return 1; }
+  scene_resolve_location || return 1
+  scene_weather_refresh "$LOC_LAT" "$LOC_LON" || true
+  relight_analyze "$PIC_IMAGE" "$PIC_DIR" || return 1
+  local off now
+  off=$(scene_utc_offset); now=$(now_epoch)
+  start=$(( now - (now + off) % 86400 ))
+  mkdir -p "$PIC_DIR/preview"
+  for (( t = start; t < start + 86400; t += 3600 )); do
+    scene_compute "$(( t + 1800 ))" || continue
+    [[ -n $class ]] && { SC_CLASS=$class; SC_COVER=0.95; SC_INTEN=0.6; [[ $class == clear ]] && SC_COVER=0.05; [[ $class == cloudy ]] && SC_COVER=0.5; }
+    hk=$(date -u -d "@$(( t + off ))" +%H)
+    f="$PIC_DIR/preview/$hk.jpg"
+    if [[ -s $PIC_DIR/key-$SC_ANCHOR-$SC_CLASS.jpg ]]; then
+      relight_finegrade "$PIC_DIR/key-$SC_ANCHOR-$SC_CLASS.jpg" "$SC_ELEV" "$SC_ANCHOR_ELEV" "$SC_MORNING" "$f" || continue
+    else
+      relight_render "$PIC_IMAGE" "$PIC_DIR" "$SC_ELEV" "$SC_MORNING" "$SC_CLASS" "$SC_COVER" "$SC_INTEN" \
+        "$(scene_shot)" "$(( 10#$hk + 11 ))" "$f" 640 || continue
+    fi
+    list+=( -label "$hk:00 ${SC_ANCHOR} ${SC_CLASS}" "$f" )
+  done
+  (( ${#list[@]} )) || return 1
+  montage "${list[@]}" -tile 6x -geometry 480x270+4+4 -background '#111' -fill '#ddd' -pointsize 18 "$out" 2>/dev/null ||
+    magick montage "${list[@]}" -tile 6x -geometry 480x270+4+4 -background '#111' -fill '#ddd' -pointsize 18 "$out"
+}
