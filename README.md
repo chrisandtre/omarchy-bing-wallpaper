@@ -95,9 +95,11 @@ panel.
 **About the layer.** The living layer is a click-through window on the
 desktop's *Bottom* layer (wlr-layer-shell): above Omarchy's own wallpaper,
 below every window. It only shows while the wallpaper on screen is the scene's
-own frame (pick another wallpaper and it steps aside within seconds), and it
-pauses on a screen whenever a window, a fullscreen app or a special workspace
-covers it. In its default motion mode it
+own frame (pick another wallpaper and it steps aside within seconds). Its
+motion and weather pause on a screen whenever a window or a special workspace
+is open on it (the hour's frame and the caption's clock still change, since
+gaps between windows show them), and a fullscreen app stops it drawing
+altogether. In its default motion mode it
 is opaque — it draws the picture itself — so if something you use also lives on
 the Bottom layer (a desktop widget, say), set `sceneMotion=false`: the layer
 then becomes a transparent overlay of weather and caption only. `sceneLayer=false`

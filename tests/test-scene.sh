@@ -73,7 +73,7 @@ SETTINGS[sceneLocation]="Englewood, CO"
 pic="$BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US.jpg"
 magick -size 960x324 gradient:'#2f6fc4'-'#bcd6f0' \
   \( -size 960x216 xc:'#33421f' -seed 3 -attenuate 0.8 +noise Gaussian \) -append -quality 92 "$pic"
-write_state image="$pic" imageId=20261210-en-US-TestPicture title="Fallow deer at dawn, Cheshire, England" \
+write_state image="$pic" imageId=20261210-en-US-TestPicture market=en-US title="Fallow deer at dawn, Cheshire, England" \
   copyright="Fallow deer, Cheshire, England (© Ben Hall/Nature Picture Library)" lat=53.24 lon=-2.53 \
   mapPlace="Cheshire, England" nextImage=1797000000
 ln -sfn "$pic" "$CURRENT"
@@ -123,6 +123,7 @@ touch -d '@1000000000' "$frame"
 t_ok "scene_sync again within the hour" scene_sync --at "$(( NOW + 600 ))"
 t_eq "... sets no wallpaper" "$n" "$(bg_sets)"
 t_eq "... and renders nothing" 1000000000 "$(stat -c %Y "$frame")"
+t_ok "... and keeps the sky mask (stars and lightning need it)" "$JQ" -e '.skyMask != "" and .skyMask != null' "$SCENE_FILE"
 touch -d "@$stamp" "$frame"
 
 # ------------------------------------------------------------ next hour
@@ -250,6 +251,24 @@ m=$(scene_bing_model en-US 20261209)
 t_not "scene_bing_model: no markup or escapes survive in the place" grep -q '[<>%]' <<<"$("$JQ" -r .mapPlace <<<"$m")"
 m=$(scene_bing_model en-US 20261208)
 t_eq "scene_bing_model: no map link, no coordinates" "|" "$("$JQ" -r '"\(.lat)|\(.lon)"' <<<"$m")"
+
+# ------------------------------------------------------------- the story
+
+t_eq "scene_sync filled today's story from Bing" "20261210-en-US-TestPicture|Breath of the wild|53.238113" \
+  "$(state_get storyFor)|$(state_get headline)|$(state_get lat)"
+# A new picture Bing's homepage does not know yet: the old story must go.
+pic2="$BACKGROUNDS_DIR/2026-12-01-Other-en-US.jpg"
+cp "$pic" "$pic2"
+write_state image="$pic2" imageId=20261201-en-US-Other
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "a picture without a story clears the last one's" "|||" \
+  "$(state_get headline)|$(state_get lat)|$(state_get lon)|$(state_get mapPlace)"
+t_eq "... and asks again later (no storyFor yet)" "" "$(state_get storyFor)"
+# The scene switched on after a picture arrived: the story still comes.
+write_state image="$pic" imageId=20261210-en-US-TestPicture
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "... and the next picture with a story gets its own" "20261210-en-US-TestPicture|Cheshire, England" \
+  "$(state_get storyFor)|$(state_get mapPlace)"
 
 # ------------------------------------------------------------- the day
 

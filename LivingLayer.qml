@@ -217,22 +217,27 @@ Item {
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
       // Covered: a fullscreen app or any window on this monitor's workspace,
-      // or a special workspace open over it. Nothing moves then.
+      // or a special workspace open over it. Nothing moves then (the drift,
+      // the weather), but the hour's frame and the caption's clock still
+      // change: the gaps between tiled windows, or around a floating one,
+      // show them. Only a fullscreen window hides the layer outright, and
+      // only then does it stop drawing altogether.
       readonly property var monitor: {
         Hyprland.monitors.values.length   // re-resolve when monitors change
         return Hyprland.monitorFor(win.modelData)
       }
       readonly property var workspace: monitor ? monitor.activeWorkspace : null
       property bool specialOpen: false
-      readonly property bool covered: specialOpen || (!!workspace && (workspace.hasFullscreen === true
-                                      || (!!workspace.toplevels && workspace.toplevels.values.length > 0)))
+      readonly property bool hidden: !!workspace && workspace.hasFullscreen === true
+      readonly property bool covered: hidden || specialOpen
+                                      || (!!workspace && !!workspace.toplevels && workspace.toplevels.values.length > 0)
       readonly property bool paused: covered
 
       function applyUpdates() {
         // updatesEnabled exists from Quickshell 0.3.0 on.
-        if ("updatesEnabled" in win) win.updatesEnabled = !win.paused
+        if ("updatesEnabled" in win) win.updatesEnabled = !win.hidden
       }
-      onPausedChanged: applyUpdates()
+      onHiddenChanged: applyUpdates()
       Component.onCompleted: {
         applyUpdates()
         content.revealed = true
@@ -315,7 +320,7 @@ Item {
           unit: Math.max(0.75, parent.height / 1080)
           scene: root.scene
           units: root.units
-          paused: win.paused
+          paused: win.hidden
         }
       }
     }

@@ -11,7 +11,7 @@ import "../Model.js" as Model
 //
 // Plain QtQuick (plus the plugin's plain-JavaScript Model.js). The owner
 // decides the units ("metric" | "imperial"), whether the screen is covered
-// (`paused` stops the minute clock), and the font.
+// (`paused`, for a screen nobody can see, stops the minute clock), and the font.
 Item {
   id: root
 
@@ -116,7 +116,7 @@ Item {
 
   readonly property string credit: weather ? "Weather: Open-Meteo.com" : ""
 
-  // ---- The minute clock, aligned to the minute and stopped while covered.
+  // ---- The minute clock, aligned to the minute and stopped while paused.
   Timer {
     id: minute
     running: !root.paused && root.visible

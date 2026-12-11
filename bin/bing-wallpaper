@@ -1542,21 +1542,14 @@ cmd_fetch() {
     nextCheck="$next_check" nextImage="$next_image" updatedAt="$(now_iso)"
 
   # The living scene. A new picture brings its own story and coordinates
-  # (Bing's homepage model), then this hour's frame goes on the desktop; if
-  # that cannot happen, the original does, as it always did.
-  if scene_enabled; then
-    if (( changed )) || [[ $(state_get storyFor) != "$image_id" ]]; then
-      scene_update_story "$market" "$META_STARTDATE"
-      write_state storyFor="$image_id"
-    fi
-    if (( changed )); then
-      # Yesterday's frame must not pass for today's if this sync fails.
-      write_state sceneImage=""
-      scene_sync --own
-      [[ $(state_get sceneImage) == "${image%.jpg}"-live-??.jpg ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
-    else
-      scene_sync
-    fi
+  # (Bing's homepage model; scene_sync fetches them), then this hour's frame
+  # goes on the desktop; if that cannot happen, the original does, as it
+  # always did.
+  if scene_enabled && (( changed )); then
+    # Yesterday's frame must not pass for today's if this sync fails.
+    write_state sceneImage=""
+    scene_sync --own
+    [[ $(state_get sceneImage) == "${image%.jpg}"-live-??.jpg ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
   else
     scene_sync
   fi

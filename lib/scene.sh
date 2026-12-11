@@ -99,15 +99,36 @@ scene_bing_model() {
   ' "$cache" 2>/dev/null
 }
 
-# Fill the scene fields of state.json for the picture on screen.
+# Fill the scene fields of state.json for the picture on screen. Fails when
+# Bing has no entry for that day (yet).
 scene_update_story() {
   local market="$1" startdate="$2" model lat lon
-  model=$(scene_bing_model "$market" "$startdate") || return 0
-  [[ -n $model ]] || return 0
+  model=$(scene_bing_model "$market" "$startdate") || return 1
+  [[ -n $model ]] || return 1
   lat=$("$JQ" -r '.lat' <<<"$model"); lon=$("$JQ" -r '.lon' <<<"$model")
   scene_valid_coords "$lat" "$lon" || { lat=""; lon=""; }
   write_state headline="$("$JQ" -r '.headline' <<<"$model")" description="$("$JQ" -r '.description' <<<"$model")" \
     lat="$lat" lon="$lon" mapPlace="$("$JQ" -r '.mapPlace' <<<"$model")"
+}
+
+# Make sure the story in state.json is the picture's own, however the scene
+# was reached (a new picture, the scene switched on later, a setting). The
+# last picture's headline and coordinates are cleared at once, so they can
+# never place or caption this one; Bing's entry fills them when it appears
+# (scene_bing_model asks once an hour at most). Succeeds when state changed.
+scene_ensure_story() {
+  local id="$PIC_ID" market changed=1
+  [[ -n $id && $(state_get storyFor) != "$id" ]] || return 1
+  if [[ $(state_get storyCleared) != "$id" ]]; then
+    write_state headline="" description="" lat="" lon="" mapPlace="" storyFor="" storyCleared="$id"
+    changed=0
+  fi
+  market=$(state_get market)
+  if [[ -n $market ]] && scene_update_story "$market" "${id%%-*}"; then
+    write_state storyFor="$id"
+    changed=0
+  fi
+  return "$changed"
 }
 
 # ---------------------------------------------------------------- the hour
@@ -448,8 +469,10 @@ scene_write_json() {
   horizon=$("$AWK" -F= '$1 == "horizon" { print $2 + 0 }' "$PIC_DIR/analysis.env" 2>/dev/null)
   if [[ $skyok == 1 ]]; then
     skymask="$PIC_DIR/skymask.png"
-    [[ -s $skymask ]] || magick "$PIC_DIR/sky.pgm" -resize '960x540!' -blur 0x4 "$skymask.part.png" 2>/dev/null &&
-      "$MV" -f "$skymask.part.png" "$skymask" 2>/dev/null || skymask=""
+    if [[ ! -s $skymask ]]; then
+      magick "$PIC_DIR/sky.pgm" -resize '960x540!' -blur 0x4 "$skymask.part.png" 2>/dev/null &&
+        "$MV" -f "$skymask.part.png" "$skymask" 2>/dev/null
+    fi
     [[ -s $skymask ]] || skymask=""
   fi
   tmp=$(mktemp "$STATE_DIR/scene.XXXXXX") || return 1
@@ -570,6 +593,7 @@ scene_sync() {
 
   exec 7>"$SCENE_LOCK"
   flock -w 60 7 || { log "bing-wallpaper: another scene render is running"; return 0; }
+  if scene_ensure_story; then scene_pic_from_state || return 0; fi
 
   scene_resolve_location || { scene_write_disabled "no-location"; return 0; }
   scene_weather_refresh "$LOC_LAT" "$LOC_LON" || true

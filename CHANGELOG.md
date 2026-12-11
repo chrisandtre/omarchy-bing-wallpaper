@@ -42,8 +42,9 @@ All notable changes to this project are documented here. The format follows
   a slow drift and eight-second crossfades between hours, with rain that leans
   in the wind, snow, fog banks, lightning and twinkling stars kept to the sky,
   and a quiet caption with the place, the time and the weather (`sceneLayer`,
-  `sceneMotion`, `sceneCaption`). It pauses whenever a window, a fullscreen app
-  or a special workspace covers it, and steps aside when the wallpaper on
+  `sceneMotion`, `sceneCaption`). Its motion pauses whenever a window or a
+  special workspace is open, it stops drawing under a fullscreen app, and it
+  steps aside when the wallpaper on
   screen is not the scene's. `sceneMotion=false` makes it a transparent
   weather-only overlay.
 - **Through the day** in the panel: the frame on screen, the sun and weather
