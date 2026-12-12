@@ -127,6 +127,20 @@ t_ok "night is properly dark (${M[night]} < 0.15)" less "${M[night]}" 0.15
 
 t_ok "relight_render clean (no baked rain streaks)" relight_render "$pic" "$dir" 20 1 rain 1 0.6 day 11 "$T/frame-rain-clean.jpg" 640 clean
 t_ok "baked rain streaks brighten the frame a little" less "$(mean "$T/frame-rain-clean.jpg")" "${M[rain]}"
+# Colour that the light made goes at night; colour that the subject is stays.
+# A red flower dusted with white frost: the frost must not turn green.
+rgb() { magick "$1" ${2:+-crop "$2"} -format '%[fx:mean.r] %[fx:mean.g] %[fx:mean.b]' info:; }
+magick -size 640x360 xc:'#c81e5a' -fill white -draw 'rectangle 220 130 420 230' "$T/flower.jpg"
+t_ok "relight_render a red flower at night" relight_render "$T/flower.jpg" "$T/flower" -30 0 clear 0.05 0 day 11 "$T/flower-night.jpg" 640
+read -r r g b < <(rgb "$T/flower-night.jpg" 100x50+270+155)
+t_ok "... its white frost turns night-blue, not green ($r $g $b)" awk -v r="$r" -v g="$g" -v b="$b" \
+  'BEGIN { exit !(g < b && g - r < 0.05) }'
+# An orange sunset photograph at midnight still loses its orange.
+magick -size 640x360 gradient:'#f0a050'-'#c06020' "$T/sunset.jpg"
+relight_render "$T/sunset.jpg" "$T/sunset" -30 0 clear 0.05 0 day 11 "$T/sunset-night.jpg" 640
+read -r r g b < <(rgb "$T/sunset-night.jpg")
+t_ok "an orange sunset at midnight is no longer orange ($r $g $b)" awk -v r="$r" -v b="$b" \
+  'BEGIN { exit !(r > 0 && b / r > 0.75) }'
 # A photograph taken at night cannot be turned into day: it is left alone.
 t_ok "relight_render a night shot at noon" relight_render "$pic" "$dir" 50 1 clear 0.05 0 night 11 "$T/frame-nightshot.jpg" 640
 t_near "... stays as dark as it was" "$(mean "$pic")" "$(mean "$T/frame-nightshot.jpg")" 0.05
