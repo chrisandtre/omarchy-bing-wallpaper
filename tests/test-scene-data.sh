@@ -24,6 +24,7 @@ state_get() { printf '%s' "${STATE[$1]:-}"; }
 
 GEOCODE_FIXTURE="$FIX/geocode-englewood.json"
 FORECAST_FIXTURE="$FIX/forecast-englewood.json"
+GEO_FIXTURE=""
 FETCH_FAILS=0
 # fetch_bounded URL OUT MAX TIMEOUT -- records the request, serves a fixture.
 fetch_bounded() {
@@ -33,6 +34,7 @@ fetch_bounded() {
   case "$1" in
     "https://geocoding-api.open-meteo.com/v1/search?"*) src=$GEOCODE_FIXTURE ;;
     "https://api.open-meteo.com/v1/forecast?"*) src=$FORECAST_FIXTURE ;;
+    "https://geo.omarchy.org/") src=$GEO_FIXTURE ;;
   esac
   [[ -n $src && -r $src ]] && cp "$src" "$2"
 }
@@ -41,6 +43,8 @@ reset_cache() { rm -rf "$STATE_DIR" "$T/fetches"; mkdir -p "$STATE_DIR"; }
 
 # shellcheck source=lib/scene-data.sh
 source "$ROOT/lib/scene-data.sh"
+# Never the real Omarchy settings of whoever runs the tests.
+OMARCHY_WEATHER_FILE="$T/omarchy-weather.json"
 
 # ------------------------------------------------------------ pure helpers
 
@@ -359,7 +363,75 @@ for AWK in "${AWKS[@]}"; do
   if [[ -r /usr/share/zoneinfo/zone1970.tab ]]; then
     SETTINGS[sceneLocation]=auto
     TZ=America/Denver scene_resolve_location
-    t_eq "$tag scene_resolve_location: auto uses the time zone's city" "timezone Denver here" "$LOC_SOURCE $LOC_NAME $LOC_CLOCK"
+    t_eq "$tag scene_resolve_location: auto, with no pin and no network answer, uses the time zone's city" \
+      "timezone Denver here" "$LOC_SOURCE $LOC_NAME $LOC_CLOCK"
+    t_eq "$tag scene_resolve_location: ... after asking the network once" 1 "$(grep -c '^https://geo.omarchy.org/ 4096$' "$T/fetches")"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: ... and not again within the hour" 1 "$(grep -c 'geo.omarchy.org' "$T/fetches")"
+
+    # Where the network is, from the lookup Omarchy's weather panel uses.
+    reset_cache
+    printf '%s' '{"name":"Littleton\u0007","latitude":39.61,"longitude":-105.02,"country":"US","timezone":"America/Denver"}' >"$T/geo.json"
+    GEO_FIXTURE="$T/geo.json"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: auto uses the network's place on this computer's clock" \
+      "network|39.61|-105.02|Littleton|" "$LOC_SOURCE|$LOC_LAT|$LOC_LON|$LOC_NAME|$LOC_ELSEWHERE"
+    n=$(fetches)
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: ... asked at most every six hours" "$n network" "$(fetches) $LOC_SOURCE"
+    # A VPN: the network says Amsterdam, the clock says Denver.
+    reset_cache
+    printf '{"name":"Amsterdam","latitude":52.37,"longitude":4.89,"timezone":"Europe/Amsterdam"}' >"$T/geo.json"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: a network place on another clock is not used, but named" \
+      "timezone|Denver|Amsterdam" "$LOC_SOURCE|$LOC_NAME|$LOC_ELSEWHERE"
+    for bad in '{"name":"x","latitude":123,"longitude":4}' '{"name":"x","latitude":"52; id","longitude":4}' 'not json' '[]'; do
+      reset_cache
+      printf '%s' "$bad" >"$T/geo.json"
+      TZ=America/Denver scene_resolve_location
+      t_eq "$tag scene_resolve_location: a network answer of $bad is not used" timezone "$LOC_SOURCE"
+    done
+    # A stale answer stands in while the network cannot be asked.
+    reset_cache
+    printf '{"name":"Littleton","latitude":39.61,"longitude":-105.02,"timezone":"America/Denver"}' >"$T/geo.json"
+    TZ=America/Denver scene_resolve_location
+    touch -d '-1 day' "$SCENE_CACHE/network-location.json"
+    FETCH_FAILS=1
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: offline, yesterday's network answer stands in" network "$LOC_SOURCE"
+    touch -d '-4 days' "$SCENE_CACHE/network-location.json"
+    rm -f "$SCENE_CACHE/network-location.attempt"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: ... but not one four days old" timezone "$LOC_SOURCE"
+    FETCH_FAILS=0
+
+    # The place pinned for Omarchy's weather comes first, and needs no network.
+    reset_cache
+    printf '{"name":"Englewood","latitude":39.65,"longitude":-104.99,"country":"US"}' >"$OMARCHY_WEATHER_FILE"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: auto uses the place pinned for Omarchy's weather" \
+      "omarchy|39.65|-104.99|Englewood|0" "$LOC_SOURCE|$LOC_LAT|$LOC_LON|$LOC_NAME|$(fetches)"
+    printf '{"name":"Englewood, CO"}' >"$OMARCHY_WEATHER_FILE"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: a pin with only a name is looked up" \
+      "omarchy 39.64777 -104.98776 1" "$LOC_SOURCE $LOC_LAT $LOC_LON $(grep -c geocoding "$T/fetches")"
+    for bad in '{"latitude":95,"longitude":0}' 'not json' '"Englewood"'; do
+      reset_cache
+      printf '%s' "$bad" >"$OMARCHY_WEATHER_FILE"
+      TZ=America/Denver scene_resolve_location
+      t_not "$tag scene_resolve_location: a pin of $bad is not used" test "$LOC_SOURCE" = omarchy
+    done
+    head -c 5000 /dev/zero | tr '\0' ' ' >"$OMARCHY_WEATHER_FILE"
+    TZ=America/Denver scene_resolve_location
+    t_not "$tag scene_resolve_location: nor an oversized one" test "$LOC_SOURCE" = omarchy
+    rm -f "$OMARCHY_WEATHER_FILE"
+
+    # sceneLocation timezone: the time zone's city, with nothing looked up.
+    reset_cache
+    SETTINGS[sceneLocation]=timezone
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: timezone asks nobody" "timezone Denver 0" "$LOC_SOURCE $LOC_NAME $(fetches)"
+    GEO_FIXTURE=""
   fi
   SETTINGS[sceneClock]=scene
   STATE=([lat]=53.19 [lon]=-2.53 [mapPlace]="Cheshire, England")

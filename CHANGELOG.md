@@ -15,8 +15,13 @@ All notable changes to this project are documented here. The format follows
   sunset, blue at dusk and dark under stars at night, and greys over when it
   rains outside. The sun is computed locally from the NOAA solar equations
   (`lib/sun.awk`); the weather comes from Open-Meteo, for coordinates rounded
-  to two decimals, about once an hour. "Here" is your time zone's principal
-  city out of the box, found without a network request; `sceneLocation` takes
+  to two decimals, about once an hour. "Here" out of the box is the place set
+  for Omarchy's own weather, else where your network is (`geo.omarchy.org`,
+  the lookup Omarchy's weather panel uses, at most every six hours; a place
+  on another clock than the computer's, as a VPN's may be, is named in the
+  panel but not used), else your time zone's principal city; the panel always
+  says which. `sceneLocation timezone` keeps to that city and looks nothing
+  up. `sceneLocation` also takes
   a place name (looked up once with Open-Meteo's geocoder; a name it does
   not know is tried again a day later; a postcode works too, and `set` keeps
   it as text, so `02134` keeps its zero) or coordinates

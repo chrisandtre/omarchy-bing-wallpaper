@@ -41,9 +41,17 @@ window rather than a wallpaper — worth a spare monitor.
   the picture follows your day, your sunrise, your weather. Set
   `sceneClock=scene` to see the picture's own place instead — evening in Kyoto
   while it is morning where you are, with Kyoto's weather.
-- **Where "here" is.** Out of the box, the principal city of your system time
-  zone (`America/Denver` is Denver), read from the time zone database with no
-  network request. `bing-wallpaper set sceneLocation "Lisbon"` uses a place
+- **Where "here" is.** Out of the box (`sceneLocation=auto`), the place set
+  for Omarchy's own weather (`omarchy-weather-location --set`, or the weather
+  panel), read from Omarchy's settings with no network request. With none set,
+  the place your network's address is in, from `geo.omarchy.org`, the lookup
+  Omarchy's weather panel itself uses, asked at most every six hours. A VPN can
+  move that: a place on another clock than your computer's is taken to be the
+  VPN's and not used, and the panel always says where the place came from
+  ("Englewood, found from your network"). Failing both, the principal city of
+  your system time zone (`America/Denver` is Denver), read from the time zone
+  database. `sceneLocation timezone` uses only that city and looks nothing up.
+  `bing-wallpaper set sceneLocation "Lisbon"` uses a place
   instead (looked up once with Open-Meteo's geocoder and cached; add the region,
   `"Englewood, NJ"`, to tell same-named places apart), and
   `sceneLocation "39.74,-104.99"` uses coordinates (`39.74 -104.99`,
@@ -166,12 +174,14 @@ different mornings:
 Network access is limited to `https://www.bing.com`, plus one request a day to
 `https://api.github.com` for this repository's latest release number (see
 [Updating](#updating); `updateCheck=false` turns it off). With the living scene
-on (the default), weather comes from `api.open-meteo.com`, and a place name you
-set is looked up once at `geocoding-api.open-meteo.com`. Only if you store an
+on (the default), weather comes from `api.open-meteo.com`, a place name you
+set is looked up once at `geocoding-api.open-meteo.com`, and with
+`sceneLocation=auto` and no place set for Omarchy's weather, `geo.omarchy.org`
+is asked where your network is, at most every six hours. Only if you store an
 API key does the plugin talk to `api.anthropic.com`, `generativelanguage.googleapis.com`
 or `api.openai.com` (see [AI (optional)](#ai-optional) and [Privacy](#privacy)).
 Responses are capped at the producer (256 KiB for Bing's metadata, release
-info or a forecast, 64 KiB for a place lookup, 1 MiB for Bing's story data or
+info or a forecast, 64 KiB for a place lookup, 4 KiB for where the network is, 1 MiB for Bing's story data or
 an answer from Claude, 25 MiB per picture, 48 MiB for a painted frame, 400 MiB
 for the backgrounds folder) and discarded if they run over, before anything
 parses them. The
@@ -287,7 +297,7 @@ modified.
 | `lockScreen` | `false` | Add the "Bing" design to Lock Screen Explorer and switch to it (see [Lock screen](#lock-screen)) |
 | `scene` | `true` | The [living scene](#living-scene): relight the wallpaper every hour for the sun and the weather. `false` puts the original picture back |
 | `sceneClock` | `here` | Whose time and weather: `here` (yours) or `scene` (the picture's own place) |
-| `sceneLocation` | `auto` | Where "here" is: `auto` (your time zone's principal city, no network), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
+| `sceneLocation` | `auto` | Where "here" is: `auto` (the place set for Omarchy's weather; else where your network is, from `geo.omarchy.org`, unless that keeps another clock, as a VPN's may; else your time zone's principal city), `timezone` (that city only, nothing looked up), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
 | `sceneLayer` | `true` | The living layer over the wallpaper: motion, weather effects and caption |
 | `sceneMotion` | `true` | The layer shows the picture itself with a slow drift and long crossfades (opaque). `false`: a transparent overlay of weather and caption only |
 | `sceneCaption` | `true` | A small caption on the layer: the hour's line, place, local time, weather |
@@ -415,10 +425,16 @@ What the living scene sends, and to whom:
 - **Open-Meteo geocoding** (`geocoding-api.open-meteo.com`): the place name you
   set in `sceneLocation`, once; the answer is cached (a name it does not know
   is asked about again a day later, not every hour). Coordinates are never
-  sent here. With `sceneLocation=auto`
-  nothing is looked up, because your time zone already names the city. (A
+  sent here. With `sceneLocation=auto` no name is looked up here. (A
   picture Bing gives no coordinates for may have the place in its title looked
   up the same way.)
+- **Omarchy's location lookup** (`geo.omarchy.org`): only with
+  `sceneLocation=auto` and no place set for Omarchy's weather, a request with
+  nothing in it but your network address, which is how it answers with the
+  city that address is in; at most every six hours (after a failure, not again
+  for an hour). It is the lookup Omarchy's weather panel makes anyway. Set
+  `omarchy-weather-location --set "Your town" lat,lon`, a `sceneLocation`, or
+  `sceneLocation timezone` and it is never asked.
 - **Bing** (`www.bing.com/hp/api/model`): once a day per region, for the
   picture's headline, story and coordinates (once an hour while today's
   entry is missing there; for a picture older than the week it keeps, once at
@@ -621,8 +637,9 @@ For people who like to know before they install:
   day for the update notice (only the tag name is used, and only if it is a plain
   `x.y.z`; off with `updateCheck=false`). With the living scene on:
   `api.open-meteo.com` for the forecast (coordinates rounded to two decimals,
-  about once an hour) and `geocoding-api.open-meteo.com` once for a place name
-  you set. Only with an API key stored and AI paintings a day not Off:
+  about once an hour), `geocoding-api.open-meteo.com` once for a place name
+  you set, and `geo.omarchy.org` at most every six hours with
+  `sceneLocation=auto` and no place set for Omarchy's weather. Only with an API key stored and AI paintings a day not Off:
   `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.openai.com`.
   Every request is
   https-only and every response size-capped (see [Privacy](#privacy) for what

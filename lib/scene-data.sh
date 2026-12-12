@@ -28,6 +28,16 @@ OPEN_METEO_GEOCODE="https://geocoding-api.open-meteo.com/v1/search"
 # answer for ten places about 5 KB.
 WEATHER_MAX_BYTES=262144
 GEOCODE_MAX_BYTES=65536
+# Where Omarchy keeps the place its weather panel reports for, when pinned
+# (omarchy-weather-location --set), and the lookup it uses when not: the
+# network's address to a city (geo.omarchy.org answers with name, latitude,
+# longitude, country and time zone in under 200 bytes).
+OMARCHY_WEATHER_FILE="$HOME/.local/state/omarchy/settings/weather.json"
+OMARCHY_GEO_URL="https://geo.omarchy.org/"
+GEO_MAX_BYTES=4096
+GEO_FRESH_SECONDS=21600           # ask again after six hours (a VPN switched on or off)
+GEO_RETRY_SECONDS=3600            # after a failed lookup, wait an hour
+GEO_KEEP_SECONDS=259200           # an older answer stands in for up to three days
 WEATHER_FRESH_SECONDS=3300        # refresh after 55 minutes
 WEATHER_KEEP_SECONDS=129600       # use a stale forecast for up to 36 hours
 
@@ -94,6 +104,68 @@ scene_tz_coords() {
   target=$("$AWK" -v zone="$zone" '$1 == "L" && $3 == zone { print $2; exit }' /usr/share/zoneinfo/tzdata.zi 2>/dev/null)
   [[ -n $target && $target != "$zone" && ${2:-} != linked ]] && scene_tz_coords "$target" linked && return 0
   return 1
+}
+
+# Whether time zone ZONE keeps the same clock as this computer right now. A
+# place found from the network that does not is taken to be a VPN's.
+scene_tz_same_clock() {
+  local zone="$1"
+  [[ $zone =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -e /usr/share/zoneinfo/$zone ]] || return 1
+  [[ $(TZ=":$zone" date +%z) == "$(date +%z)" ]]
+}
+
+# A place's name as the panel may show it: one line, no control characters,
+# at most 80 characters. Reads a JSON string expression's value from stdin.
+SCENE_PLACE_NAME_JQ='tostring | gsub("[[:cntrl:]]"; " ") | gsub("^ +| +$"; "") | .[0:80]'
+
+# Omarchy's own weather location, when one is pinned: "lat lon name". A pin
+# with only a name is looked up like sceneLocation's names.
+scene_omarchy_location() {
+  local f="$OMARCHY_WEATHER_FILE" size out lat lon name
+  [[ -f $f ]] || return 1
+  size=$("$STAT" -c %s "$f" 2>/dev/null) || return 1
+  (( size > 0 && size <= GEO_MAX_BYTES )) || return 1
+  out=$("$JQ" -r "select(type == \"object\")
+    | [(.latitude | tostring), (.longitude | tostring), ((.name // \"\") | $SCENE_PLACE_NAME_JQ)] | @tsv" "$f" 2>/dev/null) || return 1
+  IFS=$'\t' read -r lat lon name <<<"$out"
+  if scene_valid_coords "$lat" "$lon"; then
+    printf '%s %s %s\n' "$lat" "$lon" "${name:-$lat, $lon}"
+    return 0
+  fi
+  [[ -n $name ]] && scene_geocode "$name"
+}
+
+# The place this network's address is in, from the lookup Omarchy's weather
+# panel uses: "lat lon zone name", zone "-" when not given. Asked at most every
+# six hours, and after a failure not again for an hour; a previous answer up
+# to three days old stands in meanwhile.
+scene_network_location() {
+  local cache="$SCENE_CACHE/network-location.json" attempt="$SCENE_CACHE/network-location.attempt"
+  local now age=-1 tmp out
+  printf -v now '%(%s)T' -1
+  mkdir -p "$SCENE_CACHE"
+  [[ -s $cache ]] && age=$(( now - $("$STAT" -c %Y "$cache" 2>/dev/null || echo 0) ))
+  if (( age < 0 || age >= GEO_FRESH_SECONDS )) &&
+     ! { [[ -f $attempt ]] && (( now - $("$STAT" -c %Y "$attempt" 2>/dev/null || echo 0) < GEO_RETRY_SECONDS )); }; then
+    : >"$attempt"
+    tmp=$(mktemp "$SCENE_CACHE/network-location.XXXXXX") || return 1
+    if fetch_bounded "$OMARCHY_GEO_URL" "$tmp" "$GEO_MAX_BYTES" 8 &&
+       out=$("$JQ" -c "select(type == \"object\")
+         | {lat: .latitude, lon: .longitude, name: ((.name // \"\") | $SCENE_PLACE_NAME_JQ),
+            zone: ((.timezone // \"\") | tostring | .[0:64])}
+         | select((.lat | type) == \"number\" and (.lon | type) == \"number\")" "$tmp" 2>/dev/null) && [[ -n $out ]] &&
+       printf '%s\n' "$out" >"$tmp" && "$MV" -f "$tmp" "$cache"; then
+      age=0
+    else
+      rm -f "$tmp"
+    fi
+  fi
+  (( age >= 0 && age < GEO_KEEP_SECONDS )) || return 1
+  out=$("$JQ" -r '[(.lat | tostring), (.lon | tostring), (if .zone == "" then "-" else .zone end), .name] | @tsv' "$cache" 2>/dev/null) || return 1
+  local lat lon zone name
+  IFS=$'\t' read -r lat lon zone name <<<"$out"
+  scene_valid_coords "$lat" "$lon" || return 1
+  printf '%s %s %s %s\n' "$lat" "$lon" "$zone" "${name:-$lat, $lon}"
 }
 
 # "America/New_York" -> "New York"
@@ -374,22 +446,45 @@ scene_coords_awk() {
 }
 
 # Decide where the scene's clock and weather come from. Sets
-#   LOC_LAT LOC_LON LOC_NAME LOC_SOURCE (picture|timezone|setting|geocode|fallback)
+#   LOC_LAT LOC_LON LOC_NAME LOC_SOURCE (picture|omarchy|network|timezone|setting|geocode|fallback)
+#   LOC_ELSEWHERE: with auto, a place the network gave that keeps another
+#   clock (a VPN, most likely), so the time zone's city was used instead
 #   LOC_CLOCK (here|scene): which one was actually used
 scene_resolve_location() {
   local clock="${SETTINGS[sceneClock]}" want="${SETTINGS[sceneLocation]}" tz coords hit
-  LOC_LAT="" LOC_LON="" LOC_NAME="" LOC_SOURCE="" LOC_CLOCK="$clock"
+  LOC_LAT="" LOC_LON="" LOC_NAME="" LOC_SOURCE="" LOC_CLOCK="$clock" LOC_ELSEWHERE=""
 
   if [[ $clock == here ]]; then
     if coords=$(scene_parse_coords "$want"); then
       LOC_LAT=${coords% *} LOC_LON=${coords#* } LOC_NAME="${coords% *}, ${coords#* }" LOC_SOURCE=setting
       return 0
     fi
-    if [[ -n $want && $want != auto ]] && ! scene_coords_like "$want" && hit=$(scene_geocode "$want"); then
+    if [[ -n $want && $want != auto && $want != timezone ]] && ! scene_coords_like "$want" && hit=$(scene_geocode "$want"); then
       LOC_LAT=${hit%% *}; hit=${hit#* }
       LOC_LON=${hit%% *}; LOC_NAME=${hit#* }
       LOC_SOURCE=geocode
       return 0
+    fi
+    # auto: the place pinned for Omarchy's weather, else where the network
+    # is, unless that keeps another clock than this computer's.
+    if [[ -z $want || $want == auto ]]; then
+      if hit=$(scene_omarchy_location); then
+        LOC_LAT=${hit%% *}; hit=${hit#* }
+        LOC_LON=${hit%% *}; LOC_NAME=${hit#* }
+        LOC_SOURCE=omarchy
+        return 0
+      fi
+      if hit=$(scene_network_location); then
+        local nlat nlon nzone
+        nlat=${hit%% *}; hit=${hit#* }
+        nlon=${hit%% *}; hit=${hit#* }
+        nzone=${hit%% *}; hit=${hit#* }
+        if [[ $nzone == - ]] || scene_tz_same_clock "$nzone"; then
+          LOC_LAT=$nlat LOC_LON=$nlon LOC_NAME=$hit LOC_SOURCE=network
+          return 0
+        fi
+        LOC_ELSEWHERE=$hit
+      fi
     fi
     tz=$(scene_tz_name)
     if coords=$(scene_tz_coords "$tz"); then

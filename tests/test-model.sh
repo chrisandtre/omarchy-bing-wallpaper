@@ -88,4 +88,24 @@ t_eq "aiNote: the last problem otherwise" "Last AI problem: x" "$(m "M.aiNote({e
 t_eq "the provider None option says what is left" "None (captions only)" "$(m 'M.optionLabel(M.AI_PROVIDERS, "off", "")')"
 t_eq "SCENE_ENGINES is gone" undefined "$(m 'typeof M.SCENE_ENGINES')"
 
+# Where "here" is, always with where it came from: a VPN or a stale pin must
+# be plain to see.
+loc() { m "M.locationLine($1, Object.assign({enabled: true, clock: \"here\"}, $2), \"here\")"; }
+t_eq "locationLine: Omarchy's weather location" "Englewood, the location set for Omarchy's weather" \
+  "$(loc '"auto"' '{place: "Englewood", placeSource: "omarchy"}')"
+t_match "locationLine: the network's, which a VPN can move" '^Englewood, found from your network \(a VPN can move it; pin yours with omarchy-weather-location --set\)$' \
+  "$(loc '"auto"' '{place: "Englewood", placeSource: "network"}')"
+t_eq "locationLine: the time zone's" "New York, from the system time zone" \
+  "$(loc '"auto"' '{place: "New York", placeSource: "timezone"}')"
+t_eq "locationLine: a network place on another clock is named, and not used" \
+  "New York, from the system time zone: your network says Amsterdam, which keeps another clock (a VPN?)" \
+  "$(loc '"auto"' '{place: "New York", placeSource: "timezone", placeElsewhere: "Amsterdam"}')"
+t_eq "locationLine: sceneLocation timezone" "New York, from the system time zone" \
+  "$(loc '"timezone"' '{place: "New York", placeSource: "timezone"}')"
+t_eq "locationLine: a typed name that was found" "Englewood, FL (Englewood, Florida)" \
+  "$(loc '"Englewood, FL"' '{place: "Englewood, Florida", placeSource: "geocode"}')"
+t_eq "locationLine: a typed name that was not" "Could not find “Nowhere”, so using New York" \
+  "$(loc '"Nowhere"' '{place: "New York", placeSource: "timezone"}')"
+t_eq "locationLine: no scene yet" "Automatic" "$(m 'M.locationLine("auto", {}, "here")')"
+
 t_done

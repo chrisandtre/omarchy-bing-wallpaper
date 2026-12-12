@@ -625,18 +625,23 @@ function aiNote(scene) {
 }
 
 // The sceneLocation setting as the panel shows it (read-only; it is free
-// text, so it is set from the CLI), with what lib/scene-data.sh made of it.
-// `clock` is the sceneClock setting. The script falls back quietly: a name the
-// geocoder cannot find (offline, misspelt) becomes the time zone's city, and a
-// time zone with no city (UTC) becomes the picture's own place.
+// text, so it is set from the CLI), with what lib/scene-data.sh made of it and
+// where that came from, so a wrong place (a VPN, a stale pin) is plain to see.
+// `clock` is the sceneClock setting. auto is the place pinned for Omarchy's
+// weather, else the one the network's address gives, else the time zone's
+// city; `timezone` is that city alone. A name the geocoder cannot find
+// (offline, misspelt) becomes the time zone's city, and a time zone with no
+// city (UTC) the picture's own place.
 function locationLine(value, scene, clock) {
   var v = String(value === undefined || value === null ? "auto" : value).trim()
   var auto = v === "" || v === "auto"
-  var typed = auto ? "" : truncate(v, 80)
-  var setting = auto ? "Automatic, from the system time zone" : typed
+  var zoneOnly = v === "timezone"
+  var typed = auto || zoneOnly ? "" : truncate(v, 80)
+  var setting = auto ? "Automatic" : zoneOnly ? "From the system time zone" : typed
   if (!sceneLive(scene)) return setting
   var place = typeof scene.place === "string" ? truncate(scene.place, 60) : ""
   var source = String(scene.placeSource || "")
+  var elsewhere = typeof scene.placeElsewhere === "string" ? truncate(scene.placeElsewhere, 60) : ""
   var used = String(scene.clock || "")
   if (String(clock || "here") !== "here") {
     // The picture's place is unknown, so the clock went by the system's.
@@ -644,10 +649,18 @@ function locationLine(value, scene, clock) {
       ? "The picture's place is unknown, so following the system time zone: " + place : setting
   }
   if (used === "scene")
-    return (auto ? "No city for this time zone" : "Could not find “" + typed + "”") +
+    return (auto || zoneOnly ? "No city for this time zone" : "Could not find “" + typed + "”") +
       ", so following the picture's place" + (place !== "" ? ": " + place : "")
   if (used !== "here" || place === "") return setting
-  if (auto) return setting + ": " + place
+  if (auto || zoneOnly) {
+    if (source === "omarchy") return place + ", the location set for Omarchy's weather"
+    if (source === "network")
+      return place + ", found from your network (a VPN can move it; pin yours with omarchy-weather-location --set)"
+    if (elsewhere !== "")
+      return place + ", from the system time zone: your network says " + elsewhere +
+        ", which keeps another clock (a VPN?)"
+    return place + ", from the system time zone"
+  }
   if (source === "timezone" || source === "fallback") return "Could not find “" + typed + "”, so using " + place
   // A name the geocoder resolved is worth showing next to what was typed.
   return place !== typed && source === "geocode" ? typed + " (" + place + ")" : typed

@@ -629,7 +629,7 @@ scene_write_json() {
   "$JQ" -n \
     --arg title "$PIC_TITLE" --arg copyright "$PIC_COPYRIGHT" --arg skymask "$skymask" --argjson horizon "${horizon:-0.4}" \
     --arg imageId "$PIC_ID" --arg frame "$frame" --arg live "${live:+$(readlink -f -- "$live")}" --arg original "$PIC_IMAGE" \
-    --arg engine "$SCENE_ENGINE" --arg clock "$LOC_CLOCK" --arg place "$LOC_NAME" --arg source "$LOC_SOURCE" \
+    --arg engine "$SCENE_ENGINE" --arg clock "$LOC_CLOCK" --arg place "$LOC_NAME" --arg source "$LOC_SOURCE" --arg elsewhere "$LOC_ELSEWHERE" \
     --arg anchor "$SC_ANCHOR" --arg sky "$SC_CLASS" --arg label "$SC_LABEL" \
     --argjson at "$at" --argjson elev "$SC_ELEV" --argjson az "$SC_AZ" --argjson morning "$SC_MORNING" \
     --argjson cover "$SC_COVER" --argjson inten "$SC_INTEN" --arg temp "$SC_TEMP" --arg wind "$SC_WIND" --arg winddir "$SC_WINDDIR" \
@@ -645,7 +645,7 @@ scene_write_json() {
       imageId: $imageId, frame: $frame, background: $live, original: $original,
       engine: $engine, at: $at, updatedAt: now | floor,
       revision: ($sig | gsub("[^A-Za-z0-9.-]"; "_")),
-      clock: $clock, place: $place, placeSource: $source, utcOffset: $offset,
+      clock: $clock, place: $place, placeSource: $source, placeElsewhere: $elsewhere, utcOffset: $offset,
       sun: {elevation: $elev, azimuth: $az, morning: ($morning == 1), phase: $anchor,
             sunrise: ($rise | num), sunset: ($set | num), polar: $polar},
       weather: (if $wx == 1 then {sky: $sky, label: $label, cover: $cover, intensity: $inten,
