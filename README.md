@@ -743,6 +743,16 @@ JavaScript libraries). Validate before pushing with
 `omarchy plugin validate ~/Work/omarchy-bing-wallpaper`; CI runs the same
 manifest checks plus ShellCheck.
 
+After every `omarchy update`, and before a release, run
+`tests/omarchy-check.sh` on an Omarchy machine. It checks the plugin against
+the shell actually installed: the manifest with Omarchy's validator; that every
+`Commons.Color`, `Style` and `Util` member and every `qs.Ui` component the QML
+uses still exists under that name, so a rename in an update is named rather
+than found as a blank panel; that `omarchy agent look plugin` renders the
+widget with no QML problems; that the running shell has logged no errors from
+the plugin since it started; then ShellCheck (when installed) and the tests
+(`--quick` leaves those out). CI cannot run it: it needs a real desktop.
+
 The scripts have tests that need no network and no keys:
 
 ```bash

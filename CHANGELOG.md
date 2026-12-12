@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`tests/omarchy-check.sh`**, run on an Omarchy machine after each
+  `omarchy update`: Omarchy's manifest validator and widget preview, every
+  `qs.Commons` member and `qs.Ui` component the QML uses checked by name
+  against the installed shell, the running shell's log for this plugin's
+  errors, ShellCheck and the tests. The panel reads theme colours as
+  `Commons.Color`, as Omarchy's own panels do: a bare `Color` resolved to
+  nothing in Omarchy's preview.
 - **Living scene.** Today's picture now lives through the day. Every hour the
   wallpaper is re-rendered for where the sun is and what the weather is doing:
   at your place by default (`sceneClock=here`), or at the picture's own
