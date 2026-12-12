@@ -294,6 +294,17 @@ Item {
                               Math.round(win.modelData.height * win.pixelRatio))
         }
 
+        HeatHaze {
+          anchors.fill: parent
+          source: view
+          heat: root.motion ? root.amount(root.conf.heat) : 0
+          horizon: root.scene && isFinite(Number(root.scene.horizon)) ? Number(root.scene.horizon) : 0.4
+          paused: win.paused
+          time: win.clock
+          stageScale: view.stageScale
+          stageY: view.stageY
+        }
+
         WeatherLayer {
           anchors.fill: parent
           rain: root.amount(root.conf.rain)

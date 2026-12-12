@@ -182,10 +182,10 @@ scene_utc_offset() {
 
 # Everything about one instant at the scene's place. Sets
 #   SC_ELEV SC_AZ SC_MORNING SC_ANCHOR SC_ANCHOR_ELEV SC_OFFSET
-#   SC_CLASS SC_INTEN SC_COVER SC_LABEL SC_TEMP SC_WIND SC_WINDDIR SC_CODE SC_WX (1 when weather is real)
+#   SC_CLASS SC_INTEN SC_COVER SC_LABEL SC_TEMP SC_FEELS SC_WIND SC_WINDDIR SC_CODE SC_WX (1 when weather is real)
 #   SUN_* (see sun_day)
 scene_compute() {
-  local at="$1" w code cover precip snow temp vis wind dir
+  local at="$1" w code cover precip snow temp vis wind dir feels
   SC_OFFSET=$(scene_utc_offset)
   read -r SC_ELEV SC_AZ < <(sun_pos "$LOC_LAT" "$LOC_LON" "$at")
   sun_day "$LOC_LAT" "$LOC_LON" "$at" "$SC_OFFSET" || return 1
@@ -194,11 +194,12 @@ scene_compute() {
   SC_ANCHOR=$(scene_anchor "$SC_ELEV" "$SC_MORNING" "$SUN_MAX")
   SC_ANCHOR_ELEV=$(scene_anchor_elevation "$SC_ANCHOR" "$SUN_MAX")
 
-  SC_WX=0 SC_CLASS=clear SC_INTEN=0 SC_COVER=0.15 SC_LABEL="" SC_TEMP="" SC_WIND=0 SC_WINDDIR=0 SC_CODE=""
+  SC_WX=0 SC_CLASS=clear SC_INTEN=0 SC_COVER=0.15 SC_LABEL="" SC_TEMP="" SC_FEELS="" SC_WIND=0 SC_WINDDIR=0 SC_CODE=""
   if w=$(scene_weather_at "$at" "$(scene_round2 "$LOC_LAT"),$(scene_round2 "$LOC_LON")"); then
-    read -r code cover precip snow temp vis wind dir _ _ <<<"$w"
+    read -r code cover precip snow temp vis wind dir _ _ feels _ <<<"$w"
     read -r SC_CLASS SC_INTEN SC_COVER SC_LABEL <<<"$(scene_wmo "$code" "$cover" "$precip" "$snow" "$vis")"
     SC_WX=1 SC_CODE=$code SC_TEMP=$temp SC_WIND=$wind SC_WINDDIR=$dir
+    if [[ $feels != -999 ]]; then SC_FEELS=$feels; fi
   fi
 }
 
@@ -632,7 +633,7 @@ scene_write_json() {
     --arg engine "$SCENE_ENGINE" --arg clock "$LOC_CLOCK" --arg place "$LOC_NAME" --arg source "$LOC_SOURCE" --arg elsewhere "$LOC_ELSEWHERE" \
     --arg anchor "$SC_ANCHOR" --arg sky "$SC_CLASS" --arg label "$SC_LABEL" \
     --argjson at "$at" --argjson elev "$SC_ELEV" --argjson az "$SC_AZ" --argjson morning "$SC_MORNING" \
-    --argjson cover "$SC_COVER" --argjson inten "$SC_INTEN" --arg temp "$SC_TEMP" --arg wind "$SC_WIND" --arg winddir "$SC_WINDDIR" \
+    --argjson cover "$SC_COVER" --argjson inten "$SC_INTEN" --arg temp "$SC_TEMP" --arg feels "$SC_FEELS" --arg wind "$SC_WIND" --arg winddir "$SC_WINDDIR" \
     --argjson wx "$SC_WX" --argjson offset "$SC_OFFSET" \
     --arg rise "$SUN_RISE" --arg set "$SUN_SET" --arg polar "$SUN_POLAR" \
     --argjson captions "$captions" --argjson day "${day_json:-[]}" \
@@ -649,7 +650,7 @@ scene_write_json() {
       sun: {elevation: $elev, azimuth: $az, morning: ($morning == 1), phase: $anchor,
             sunrise: ($rise | num), sunset: ($set | num), polar: $polar},
       weather: (if $wx == 1 then {sky: $sky, label: $label, cover: $cover, intensity: $inten,
-                 temperature: ($temp | num), wind: ($wind | num), windDirection: ($winddir | num),
+                 temperature: ($temp | num), feelsLike: ($feels | num), wind: ($wind | num), windDirection: ($winddir | num),
                  source: "Open-Meteo.com"} else null end),
       title: $title,
       picturePlace: ($copyright | sub("\\s*\\(©[^)]*\\)\\s*$"; "")),
@@ -662,6 +663,13 @@ scene_write_json() {
         snow: (if $sky == "snow" then $inten else 0 end),
         fog: (if $sky == "fog" then ([0.35 + 0.5 * $inten, 0.85] | min) else 0 end),
         lightning: ($sky == "storm"),
+        # Heat haze: from a feels-like of 35 C (95 F), full at 42 C (108 F),
+        # with the sun up and the air dry (clear or partly cloudy), over a
+        # picture with a horizon to shimmer along (not a close-up).
+        heat: (($feels | num) as $f
+               | if $f != null and $elev > 3 and ($sky == "clear" or $sky == "cloudy")
+                    and $skymask != "" and $horizon > 0.1 and $horizon < 0.9
+                 then ([[($f - 35) / 7, 1] | min, 0] | max) else 0 end),
         stars: (if $skymask != "" and $elev < -10 and $cover < 0.5 then (1 - $cover * 2) else 0 end),
         wind: (($wind | num // 0) as $w | ($winddir | num // 0) as $d
                | ([[$w / 40, 1] | min, 0] | max) * (if (($d + 360) % 360) < 180 then -1 else 1 end)),

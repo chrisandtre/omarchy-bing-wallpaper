@@ -463,25 +463,25 @@ for AWK in "${AWKS[@]}"; do
   # Fresh: the current conditions answer for the current quarter-hour's hour.
   touch "$SCENE_CACHE/weather.json"
   cur=1796955300
-  t_eq "$tag scene_weather_at: current conditions while fresh" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver" "$(scene_weather_at $(( cur + 600 )))"
-  t_eq "$tag scene_weather_at: current conditions shortly before their time" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver" "$(scene_weather_at $(( cur - 600 )))"
-  t_eq "$tag scene_weather_at: the hourly forecast well before" "1 20 0 0 7.5 28000 6 190 -25200 America/Denver" "$(scene_weather_at $(( cur - 1000 )))"
-  t_eq "$tag scene_weather_at: the hourly forecast an hour on" "3 95 0 0 6 20000 12 270 -25200 America/Denver" "$(scene_weather_at $(( cur + 3600 )))"
+  t_eq "$tag scene_weather_at: current conditions while fresh" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver -999" "$(scene_weather_at $(( cur + 600 )))"
+  t_eq "$tag scene_weather_at: current conditions shortly before their time" "3 88 0 0 6.6 15000 11 200 -25200 America/Denver -999" "$(scene_weather_at $(( cur - 600 )))"
+  t_eq "$tag scene_weather_at: the hourly forecast well before" "1 20 0 0 7.5 28000 6 190 -25200 America/Denver -999" "$(scene_weather_at $(( cur - 1000 )))"
+  t_eq "$tag scene_weather_at: the hourly forecast an hour on" "3 95 0 0 6 20000 12 270 -25200 America/Denver -999" "$(scene_weather_at $(( cur + 3600 )))"
   # Stale: the hourly forecast even for now.
   touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
-  t_eq "$tag scene_weather_at: the hourly forecast when the cache is old" "2 50 0 0 7.1 25000 9.7 136 -25200 America/Denver" "$(scene_weather_at $(( cur + 600 )))"
-  t_eq "$tag scene_weather_at: rain hour" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver" "$(scene_weather_at 1796963400)"
-  t_eq "$tag scene_weather_at: last second of an hour" "73 100 0 2.4 1 900 20 10 -25200 America/Denver" "$(scene_weather_at 1796972399)"
-  t_eq "$tag scene_weather_at: missing visibility reads -1" "45 100 0 0 -2 -1 3 90 -25200 America/Denver" "$(scene_weather_at 1796973000)"
+  t_eq "$tag scene_weather_at: the hourly forecast when the cache is old" "2 50 0 0 7.1 25000 9.7 136 -25200 America/Denver -999" "$(scene_weather_at $(( cur + 600 )))"
+  t_eq "$tag scene_weather_at: rain hour" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver -999" "$(scene_weather_at 1796963400)"
+  t_eq "$tag scene_weather_at: last second of an hour" "73 100 0 2.4 1 900 20 10 -25200 America/Denver -999" "$(scene_weather_at 1796972399)"
+  t_eq "$tag scene_weather_at: missing visibility reads -1" "45 100 0 0 -2 -1 3 90 -25200 America/Denver -999" "$(scene_weather_at 1796973000)"
   t_not "$tag scene_weather_at: an hour without a weather code" scene_weather_at 1796967000
   t_not "$tag scene_weather_at: before the forecast" scene_weather_at 1796947199
   t_not "$tag scene_weather_at: after the forecast" scene_weather_at 1796976000
-  t_eq "$tag scene_weather_at: the place's own forecast" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver" \
+  t_eq "$tag scene_weather_at: the place's own forecast" "61 100 1.2 0 5 8000 15 300 -25200 America/Denver -999" \
     "$(scene_weather_at 1796963400 "39.65,-104.99")"
   t_not "$tag scene_weather_at: never another place's forecast" scene_weather_at 1796963400 "48.21,16.37"
   "$JQ" -c '.timezone = "America/Denver; rm -rf ~" | del(.utc_offset_seconds)' "$FIX/forecast-englewood.json" >"$SCENE_CACHE/weather.json"
   touch -d "@$(( $(date +%s) - 7200 ))" "$SCENE_CACHE/weather.json"
-  t_eq "$tag scene_weather_at: an odd time zone name is not passed on" "0 5 0 0 8 30000 5 180 0 -" "$(scene_weather_at 1796947200)"
+  t_eq "$tag scene_weather_at: an odd time zone name is not passed on" "0 5 0 0 8 30000 5 180 0 - -999" "$(scene_weather_at 1796947200)"
 
   # Offline: a failed refresh keeps a usable forecast for the same place only.
   cp "$FIX/forecast-englewood.json" "$SCENE_CACHE/weather.json"

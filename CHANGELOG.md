@@ -79,6 +79,8 @@ All notable changes to this project are documented here. The format follows
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans
   in the wind, snow, fog banks, lightning and twinkling stars kept to the sky,
+  heat haze shimmering along the horizon in gusts on a scorching dry afternoon
+  (from a feels-like of 35 °C / 95 °F, with Motion on; a GPU shader, no AI),
   and a quiet caption with the place, the time and the weather (`sceneLayer`,
   `sceneMotion`, `sceneCaption`). Its motion pauses whenever a window or a
   special workspace is open, it stops drawing under a fullscreen app, and it

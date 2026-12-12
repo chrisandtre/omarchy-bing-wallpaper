@@ -70,8 +70,11 @@ window rather than a wallpaper — worth a spare monitor.
   hourly frames: a very slow drift, eight-second crossfades from one hour to the
   next, rain that leans with the wind, falling snow, fog banks along the
   horizon, lightning and twinkling stars kept to the sky, and a small caption
-  with the place, the time and the weather. It stops animating whenever a window
-  covers it.
+  with the place, the time and the weather. On a scorching dry afternoon (a
+  feels-like of 35 °C / 95 °F and up) the horizon and the ground shimmer in
+  passing gusts of heat haze, about once a minute at first and more often as it
+  climbs towards 42 °C / 108 °F. Close-ups with no horizon are left still. It
+  stops animating whenever a window covers it.
 - **The panel** shows the frame on screen, a line like
   *Night · Mainly clear 7°C · Englewood, Colorado*, and today's frames so far as
   a filmstrip under **Through the day**.
@@ -143,7 +146,7 @@ different mornings:
 - **New picture every morning** in the Bing region you choose (14 markets, US default)
 - **Alive all day**: the [living scene](#living-scene) relights the picture every
   hour for the real sun and weather at your place (or the picture's), with slow
-  motion, rain, snow, fog and stars on top. Local and keyless by default;
+  motion, rain, snow, fog, stars and heat haze on top. Local and keyless by default;
   optional AI keyframes with your own Claude and Gemini or OpenAI keys
 - **Matching theme** generated with [Aether](https://github.com/omacom/aether) and
   applied as an ordinary Omarchy theme named **Bing**

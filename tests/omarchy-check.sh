@@ -10,6 +10,7 @@
 #   2. every piece of Omarchy the QML leans on -- each Color, Style and Util
 #      member and each qs.Ui component -- still exists under that name, so a
 #      rename in an update is named here rather than found as a blank panel;
+#      and each compiled shader is still built from its source;
 #   3. the widget renders in Omarchy's preview with no QML problems;
 #   4. the running shell has logged no errors from this plugin since it started;
 #   5. ShellCheck (when installed) and the test suite.
@@ -89,6 +90,20 @@ for single in Color Style Util; do check_members "$single"; done
 # panels write Commons.Color, and so does this plugin.
 bare=$(grep -nE '(^|[^A-Za-z.])Color\.[a-z]' "${QML[@]}" | sed "s|$ROOT/||")
 [[ -z $bare ]] && ok "every theme colour is read as Commons.Color" || bad "bare Color (write Commons.Color): $bare"
+
+# Each compiled shader (.qsb) is built from the .frag beside it; Qt's compiler
+# writes the same bytes each time, so a stale one shows.
+qsb=$(command -v qsb || echo /usr/lib/qt6/bin/qsb)
+for frag in "$ROOT"/scene/shaders/*.frag; do
+  [[ -e $frag ]] || continue
+  name=${frag#"$ROOT"/}
+  if [[ ! -x $qsb ]]; then warn "Qt's shader compiler (qsb) is not installed; $name not checked"; break; fi
+  fresh=$(mktemp)
+  if ! "$qsb" --qt6 -o "$fresh" "$frag" >/dev/null 2>&1; then bad "$name does not compile"
+  elif cmp -s "$fresh" "$frag.qsb"; then ok "$name.qsb is built from $name"
+  else bad "$name.qsb is stale: qsb --qt6 -o $name.qsb $name"; fi
+  rm -f "$fresh"
+done
 
 # ---------------------------------------------------------- Omarchy preview
 section "3. Omarchy's preview of the widget"

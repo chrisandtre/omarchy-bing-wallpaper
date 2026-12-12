@@ -524,7 +524,7 @@ scene_resolve_location() {
 
 # ------------------------------------------------------------------- weather
 
-SCENE_WEATHER_VARS="temperature_2m,weather_code,cloud_cover,precipitation,snowfall,visibility,wind_speed_10m,wind_direction_10m"
+SCENE_WEATHER_VARS="temperature_2m,apparent_temperature,weather_code,cloud_cover,precipitation,snowfall,visibility,wind_speed_10m,wind_direction_10m"
 
 # Make sure $SCENE_CACHE/weather.json is a recent forecast for these
 # coordinates. Returns 1 only when there is nothing usable at all.
@@ -572,7 +572,8 @@ scene_weather_usable() {
 }
 
 # The weather for the hour containing EPOCH, as one line:
-#   code cover(0-100) precip(mm) snowfall(cm) temp(C) visibility(m) wind(km/h) winddir utcoffset tz
+#   code cover(0-100) precip(mm) snowfall(cm) temp(C) visibility(m) wind(km/h) winddir utcoffset tz feels(C)
+# (-999 for a temperature not given)
 # The current conditions answer for the current hour; the hourly forecast for
 # any other (and for the current one when the cache is older than an hour).
 # With KEY ("lat,lon" rounded as scene_weather_refresh keys it), a forecast
@@ -592,17 +593,19 @@ scene_weather_at() {
     | ([range(0; $times | length) | select($times[.] <= $t and $t < $times[.] + 3600)] | first) as $i
     | (if $fresh == 1 and (.current.time | type) == "number" and ($t - .current.time) < 3600 and ($t - .current.time) > -900
        then {code: .current.weather_code, cover: .current.cloud_cover, precip: .current.precipitation,
-             snow: .current.snowfall, temp: .current.temperature_2m, vis: .current.visibility,
+             snow: .current.snowfall, temp: .current.temperature_2m, feels: .current.apparent_temperature,
+             vis: .current.visibility,
              wind: .current.wind_speed_10m, dir: .current.wind_direction_10m}
        elif $i != null
        then {code: .hourly.weather_code[$i], cover: .hourly.cloud_cover[$i], precip: .hourly.precipitation[$i],
-             snow: .hourly.snowfall[$i], temp: .hourly.temperature_2m[$i], vis: .hourly.visibility[$i],
+             snow: .hourly.snowfall[$i], temp: .hourly.temperature_2m[$i], feels: (.hourly.apparent_temperature // [])[$i],
+             vis: .hourly.visibility[$i],
              wind: .hourly.wind_speed_10m[$i], dir: .hourly.wind_direction_10m[$i]}
        else null end) as $w
     | select($w != null and ($w.code | num) != null)
     | [($w.code | num), ($w.cover | num // -1), ($w.precip | num // 0), ($w.snow | num // 0),
        ($w.temp | num // -999), ($w.vis | num // -1), ($w.wind | num // 0), ($w.dir | num // 0),
-       ($off | num // 0), (if ($tz | test("^[A-Za-z0-9_+/-]{1,64}$")) then $tz else "-" end)]
+       ($off | num // 0), (if ($tz | test("^[A-Za-z0-9_+/-]{1,64}$")) then $tz else "-" end), ($w.feels | num // -999)]
     | map(tostring) | join(" ")
   ' "$file" 2>/dev/null | "$HEAD" -1 | grep .
 }

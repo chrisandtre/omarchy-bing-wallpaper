@@ -103,7 +103,7 @@ for key in version enabled imageId frame background original engine at updatedAt
 done
 t_ok "scene.json sun, layer and ai have every field" "$JQ" -e '
   (.sun | has("elevation") and has("azimuth") and has("morning") and has("phase") and has("sunrise") and has("sunset") and has("polar")) and
-  (.layer | has("enabled") and has("motion") and has("caption") and has("rain") and has("snow") and has("fog") and has("lightning") and has("stars") and has("wind") and has("units")) and
+  (.layer | has("enabled") and has("motion") and has("caption") and has("rain") and has("snow") and has("fog") and has("lightning") and has("heat") and has("stars") and has("wind") and has("units")) and
   (.ai | has("provider") and has("setting") and has("on") and has("critic") and has("painter") and has("keys") and
          has("imagesToday") and has("claudeToday") and has("bibleToday") and has("limit") and has("claudeLimit") and
          has("unreadable") and has("imageModel") and has("claudeModel") and has("lastError") and has("paused") and
@@ -556,6 +556,42 @@ setting aiDailyLimit 12
 
 unset -f ai_relight
 rm -f "$CONFIG_HOME/bing-wallpaper/keys/anthropic" "$CONFIG_HOME/bing-wallpaper/keys/gemini"
+
+# ------------------------------------------------------------ heat haze
+
+# Sydney, early afternoon at NOW, with a forecast that answers for it.
+heat_at() {  # FEELS CODE [COVER%] -> "layer.heat weather.feelsLike"
+  "$JQ" --argjson f "$1" --argjson c "$2" --argjson cv "${3:-10}" --argjson now "$NOW" '
+    .current.time = $now | .current.apparent_temperature = $f | .current.weather_code = $c | .current.cloud_cover = $cv
+    | .hourly.apparent_temperature = [.hourly.time[] | $f] | .hourly.weather_code = [.hourly.time[] | $c]
+    | .hourly.cloud_cover = [.hourly.time[] | $cv]' \
+    "$FIX/forecast-englewood.json" >"$SCENE_CACHE/weather.json"
+  printf '%s' "-33.87,151.21" >"$SCENE_CACHE/weather.key"
+  scene_sync --at "$NOW" >/dev/null 2>&1
+  scene '"\(.layer.heat) \(.weather.feelsLike)"'
+}
+setting sceneLocation "-33.87,151.21"
+cp "$SCENE_CACHE/weather.json" "$T/weather.before-heat"
+t_eq "heat haze: none at a feels-like of 30 C" "0 30" "$(heat_at 30 0)"
+t_eq "heat haze: it starts at 35 C (95 F)" "0 35" "$(heat_at 35 0)"
+t_eq "heat haze: half at 38.5 C" "0.5 38.5" "$(heat_at 38.5 0)"
+t_eq "heat haze: full from 42 C (108 F)" "1 45" "$(heat_at 45 0)"
+t_eq "heat haze: under a partly cloudy sky too" "1 45" "$(heat_at 45 2 50)"
+t_eq "heat haze: not under an overcast sky" "0 45" "$(heat_at 45 3 95)"
+for a in "$SCENE_DIR"/*/analysis.env; do cp "$a" "$a.keep"; sed -i 's/^skyOk=.*/skyOk=0/' "$a"; done
+t_eq "heat haze: not over a picture with no sky (a close-up)" "0 45" "$(heat_at 45 0)"
+for a in "$SCENE_DIR"/*/analysis.env; do mv "$a.keep" "$a"; done
+t_eq "heat haze: ... and back when the sky is" "1 45" "$(heat_at 45 0)"
+t_eq "heat haze: not in the rain, however hot" "0 45" "$(heat_at 45 61)"
+t_eq "heat haze: nor in fog" "0 45" "$(heat_at 45 45)"
+t_eq "heat haze: nor at night" "0" "$(NOW_SAVED=$NOW; NOW=$(( NOW + 43200 )); heat_at 45 0 | cut -d' ' -f1; NOW=$NOW_SAVED)"
+"$JQ" 'del(.current.apparent_temperature, .hourly.apparent_temperature)' "$FIX/forecast-englewood.json" >"$T/nofeels.json"
+"$JQ" '.current.time = '"$NOW"' | .current.weather_code = 0 | .current.cloud_cover = 10' "$T/nofeels.json" >"$SCENE_CACHE/weather.json"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "heat haze: none from a forecast without a feels-like" "0 null" "$(scene '"\(.layer.heat) \(.weather.feelsLike)"')"
+cp "$T/weather.before-heat" "$SCENE_CACHE/weather.json"
+printf '%s' "39.65,-104.99" >"$SCENE_CACHE/weather.key"
+setting sceneLocation "Englewood, CO"
 
 # ------------------------------------------------------- turning it off
 
