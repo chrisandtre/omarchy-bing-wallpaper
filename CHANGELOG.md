@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A new preview and README animations** showing the living scene: one
+  picture relit from dawn to night (`preview.jpg`, which replaces
+  `preview.png` as the marketplace preview), a day hour by hour, a storm, snow
+  and stars on the living layer, and heat haze close up.
 - **`tests/omarchy-check.sh`**, run on an Omarchy machine after each
   `omarchy update`: Omarchy's manifest validator and widget preview, every
   `qs.Commons` member and `qs.Ui` component the QML uses checked by name

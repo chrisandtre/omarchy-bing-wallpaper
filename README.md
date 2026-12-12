@@ -9,7 +9,7 @@
 [![Omarchy 4](https://img.shields.io/badge/Omarchy-4.x-4c1.svg)](https://omarchy.org)
 [![Theme by Aether](https://img.shields.io/badge/theme%20by-Aether-8a5cf5.svg)](https://github.com/omacom/aether)
 
-<img src="preview.png" alt="The bar pill showing today's title, and the detail panel with the picture, credit, actions and settings" width="720">
+<img src="preview.jpg" alt="One Bing photograph of Budapest's Fisherman's Bastion, relit across a day from left to right: blue dawn, sunrise warming the spire, clear morning, sunset, violet dusk and night" width="860">
 
 </div>
 
@@ -36,6 +36,21 @@ photographed at noon turns gold as your sun goes down, blue at dusk, dark under
 a sky of stars at night; when it rains outside your window, the sky in the
 picture greys over and rain drifts across it. On a screen you leave on, it is a
 window rather than a wallpaper — worth a spare monitor.
+
+<p align="center">
+<img src="docs/living-scene-day.webp" alt="Animation: the Budapest photograph through one day, crossfading hour by hour from night through dawn, sunrise, midday and sunset to night again" width="720">
+<br><sub>One day of one picture, an hour a step (Budapest, its own sun and weather).</sub>
+</p>
+
+<p align="center">
+<img src="docs/living-scene-weather.webp" alt="Animation: the same photograph under a night thunderstorm in Athens with rain and lightning, snow falling at dawn in Anchorage, and a clear starry night in Oslo, each with a small caption naming the place, its local time and the weather" width="720">
+<br><sub>The living layer on top: a storm in Athens, snow at dawn in Anchorage, stars over Oslo.</sub>
+</p>
+
+<p align="center">
+<img src="docs/living-scene-heat-haze.webp" alt="Animation, close up: heat haze shimmering over the Danube and the rooftops below the horizon while the sky above stays still" width="640">
+<br><sub>Heat haze, close up, on a 42 °C (108 °F) afternoon: the city shimmers in gusts and the sky stays still.</sub>
+</p>
 
 - **Whose time and weather.** By default the clock is yours (`sceneClock=here`):
   the picture follows your day, your sunrise, your weather. Set
