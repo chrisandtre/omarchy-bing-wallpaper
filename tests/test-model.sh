@@ -104,6 +104,7 @@ t_eq "locationLine: sceneLocation timezone" "New York, from the system time zone
   "$(loc '"timezone"' '{place: "New York", placeSource: "timezone"}')"
 t_eq "locationLine: a typed name that was found" "Englewood, FL (Englewood, Florida)" \
   "$(loc '"Englewood, FL"' '{place: "Englewood, Florida", placeSource: "geocode"}')"
+# shellcheck disable=SC1111  # the panel's own curly quotes, on purpose
 t_eq "locationLine: a typed name that was not" "Could not find “Nowhere”, so using New York" \
   "$(loc '"Nowhere"' '{place: "New York", placeSource: "timezone"}')"
 t_eq "locationLine: no scene yet" "Automatic" "$(m 'M.locationLine("auto", {}, "here")')"

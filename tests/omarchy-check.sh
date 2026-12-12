@@ -50,7 +50,7 @@ UI_TYPES=(BarWidget Button Dropdown KeyboardPanel Panel PanelKeyCatcher PanelSec
           PanelSeparator PanelToolTip Toggle WidgetButton)
 missing=()
 for t in "${UI_TYPES[@]}"; do
-  [[ -f $SHELL_DIR/Ui/$t.qml ]] || grep -qE "^$t[[:space:]]" "$SHELL_DIR/Ui/qmldir" 2>/dev/null || missing+=("$t")
+  [[ -f $SHELL_DIR/Ui/$t.qml ]] || grep -qE "^${t}[[:space:]]" "$SHELL_DIR/Ui/qmldir" 2>/dev/null || missing+=("$t")
 done
 if (( ${#missing[@]} )); then bad "qs.Ui no longer has: ${missing[*]}"
 else ok "qs.Ui components: ${UI_TYPES[*]}"; fi
