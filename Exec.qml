@@ -2,9 +2,11 @@ import QtQuick
 import Quickshell
 
 // The plugin's execution boundary, in one place so there is one thing to
-// audit. Everything this plugin runs -- the service's scheduled refresh, the
-// bar widget's fallbacks when the service is not mounted, the panel's story
-// and folder actions -- goes through here.
+// audit. Everything this plugin runs -- the service's scheduled refresh and
+// the living scene's AI pass, the bar widget's fallbacks when the service is
+// not mounted, the panel's story and folder actions -- goes through here.
+// (The living layer's ownership check runs /usr/bin/readlink directly, with
+// an empty environment: it reads a link and nothing else.)
 //
 // Three things it guarantees:
 //
@@ -37,6 +39,11 @@ QtObject {
   readonly property int jobDeadline: 300
   // Handing a link or a folder to the session's handler is instant.
   readonly property int actionDeadline: 60
+  // The living scene's AI pass (`scene --ahead`): a few image generations
+  // and their checks, run beside the queue rather than in it. The script
+  // starts no new work after 400 s and cuts every request off at 540 s, so
+  // past this the pass is stuck.
+  readonly property int aheadDeadline: 600
 
   function envOr(name, fallback) {
     var value = Quickshell.env(name)

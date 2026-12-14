@@ -8,18 +8,45 @@ on:
 jobs:
   check:
     name: Lint and validate
-    runs-on: ubuntu-latest
+    # Pinned: the tests depend on the toolchain (ImageMagick 6 behind the
+    # `magick` shim, the awks, image thresholds). Move it forward on purpose,
+    # once tests/run.sh passes on the newer image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck jq
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck jq imagemagick gawk mawk
+
+      # The plugin calls ImageMagick 7's `magick`; Ubuntu ships ImageMagick 6,
+      # whose `convert` takes the same arguments for everything the plugin does.
+      - name: ImageMagick as magick
+        run: |
+          if ! command -v magick >/dev/null; then
+            printf '#!/bin/sh\nexec convert "$@"\n' | sudo tee /usr/local/bin/magick >/dev/null
+            sudo chmod 755 /usr/local/bin/magick
+          fi
+          magick -version | head -1
 
       - name: Bash syntax
-        run: bash -n bin/bing-wallpaper
+        run: |
+          set -e
+          bash -n bin/bing-wallpaper
+          for f in lib/*.sh tests/*.sh tests/fixtures/mockcurl; do bash -n "$f"; done
+
+      # Parse only, under both awks: the plugin promises POSIX awk.
+      - name: Awk syntax
+        run: |
+          set -e
+          for f in lib/*.awk; do
+            gawk -o/dev/null -f "$f"
+            mawk -W dump -f "$f" >/dev/null
+          done
 
       - name: ShellCheck
-        run: shellcheck -S warning bin/bing-wallpaper
+        run: |
+          shellcheck -S warning bin/bing-wallpaper
+          shellcheck -S warning lib/*.sh tests/*.sh tests/fixtures/mockcurl
 
       - name: Executable bit
         run: test -x bin/bing-wallpaper
@@ -50,3 +77,7 @@ jobs:
         run: |
           v=$(jq -r .version manifest.json)
           grep -q "^## \[$v\]" CHANGELOG.md
+
+      # No network, no keys: fixtures and a mock curl stand in for the services.
+      - name: Tests
+        run: bash tests/run.sh

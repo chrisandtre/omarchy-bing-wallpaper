@@ -6,7 +6,13 @@ import Quickshell.Io
 // "Bing" theme) current by running bin/bing-wallpaper on a schedule. The
 // script is idempotent and cheap when nothing changed, so ticking every
 // fifteen minutes costs nothing and survives suspend/resume and offline
-// stretches without any extra bookkeeping.
+// stretches without any extra bookkeeping. A fetch also puts the living
+// scene's frame for this hour on screen, so the hour turning is one more
+// reason to tick.
+//
+// It also hosts the living layer (LivingLayer.qml), which only displays what
+// the script wrote to scene.json, and starts the scene's AI pass beside the
+// queue when scene.json asks for one.
 Item {
   id: root
 
@@ -16,6 +22,17 @@ Item {
 
   readonly property string script: String(Qt.resolvedUrl("bin/bing-wallpaper")).replace(/^file:\/\//, "")
   readonly property bool busy: process.running
+  // The AI pass runs for minutes at a time and is not what `busy` means.
+  readonly property bool aheadBusy: ahead.running
+
+  readonly property string stateHome: {
+    var xdg = Quickshell.env("XDG_STATE_HOME")
+    return xdg && String(xdg) !== "" ? String(xdg) : Quickshell.env("HOME") + "/.local/state"
+  }
+
+  // Parsed scene.json, written by bin/bing-wallpaper; {} when missing or
+  // unreadable.
+  property var scene: ({})
 
   // The execution boundary lives in Exec.qml: absolute interpreter, explicit
   // environment, and `timeout` owning the process group so a job's children
@@ -33,7 +50,15 @@ Item {
   function run(args) {
     if (process.running) {
       var plainFetch = args.length === 1 && args[0] === "fetch"
-      if (!(plainFetch && root.pending !== null)) root.pending = args
+      var plainScene = args.length === 1 && args[0] === "scene"
+      var pendingScene = root.pending !== null && root.pending.length === 1 && root.pending[0] === "scene"
+      // Every job ends with the scene sync, so a scene request only waits
+      // when nothing else does; a plain fetch outranks only a waiting scene.
+      if (plainScene) {
+        if (root.pending === null) root.pending = args
+      } else if (!(plainFetch && root.pending !== null && !pendingScene)) {
+        root.pending = args
+      }
       return
     }
     process.command = exec.command(script, exec.jobDeadline, args)
@@ -63,6 +88,35 @@ Item {
     exec.detached(script, exec.actionDeadline, ["backgrounds"])
   }
 
+  // The living scene's AI pass (scene bible, keyframes ahead of need). It
+  // can take minutes, so it runs in its own process beside the queue and
+  // never holds up a fetch; the script's own locks keep the two apart where
+  // they touch. One at a time.
+  function startAhead() {
+    if (ahead.running) return
+    ahead.command = exec.command(script, exec.aheadDeadline, ["scene", "--ahead"])
+    ahead.running = true
+  }
+
+  // After a queued job, scene.json may ask for the AI pass; the file is
+  // re-read first so the answer is the one that job wrote.
+  property bool aheadAfterLoad: false
+
+  function parseScene(text) {
+    try {
+      var parsed = JSON.parse(text)
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : ({})
+    } catch (e) {
+      return ({})
+    }
+  }
+
+  function sceneLoaded() {
+    if (!root.aheadAfterLoad) return
+    root.aheadAfterLoad = false
+    if (root.scene.wantsAhead === true) root.startAhead()
+  }
+
   Process {
     id: process
     clearEnvironment: true
@@ -86,6 +140,56 @@ Item {
         root.pending = null
         Qt.callLater(function() { root.run(next) })
       }
+      root.aheadAfterLoad = true
+      sceneFile.reload()
+    }
+  }
+
+  Process {
+    id: ahead
+    clearEnvironment: true
+    environment: root.exec.environment
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.lastAheadOutput = String(text || "").trim().slice(0, 8192)
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 124 || exitCode === 137)
+        console.warn("bing-wallpaper: the AI pass exceeded its " + root.exec.aheadDeadline + "s deadline and was terminated")
+      else if (exitCode !== 0 && root.lastAheadOutput !== "")
+        console.warn("bing-wallpaper: " + root.lastAheadOutput)
+    }
+  }
+
+  property string lastAheadOutput: ""
+
+  FileView {
+    id: sceneFile
+    path: root.stateHome + "/bing-wallpaper/scene.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.scene = root.parseScene(text())
+      root.sceneLoaded()
+    }
+    onLoadFailed: {
+      root.scene = ({})
+      root.aheadAfterLoad = false
+    }
+  }
+
+  // The weather and the frame over the wallpaper, on every screen. Loaded
+  // rather than declared, so that if this shell's Quickshell cannot build it
+  // (a missing module, an older version), the fetch timers, the queue and the
+  // IPC above still work and the hourly wallpaper carries on without it.
+  Loader {
+    id: livingLayer
+    source: "LivingLayer.qml"
+    onLoaded: item.scene = Qt.binding(function () { return root.scene })
+    onStatusChanged: {
+      if (status === Loader.Error)
+        console.warn("bing-wallpaper: the living layer could not be loaded; the hourly wallpaper carries on without it")
     }
   }
 
@@ -118,6 +222,7 @@ Item {
     parallaxRestart.stop()
     if (parallax.running) parallax.signal(15)
     if (process.running) process.signal(15)
+    if (ahead.running) ahead.signal(15)
   }
 
   // Let the shell finish coming up before the first run; theme application
@@ -136,7 +241,33 @@ Item {
     onTriggered: root.fetch(false)
   }
 
-  // omarchy-shell io.github.chrisandtre.bing-wallpaper fetch | refresh | open | apply <when>
+  // The living scene changes on the hour. A minute timer that remembers the
+  // last hour it saw catches the turn within a minute, and also the
+  // hours a suspend skipped (the first tick after resume sees a new hour).
+  property string lastHour: ""
+
+  // The script's frames turn on UTC epoch hours, which in some time zones
+  // (India, Nepal, Newfoundland) fall at :30 or :45 local, and which a
+  // daylight-saving change never repeats.
+  function hourKey() {
+    return String(Math.floor(Date.now() / 3600000))
+  }
+
+  Component.onCompleted: root.lastHour = root.hourKey()
+
+  Timer {
+    interval: 60 * 1000
+    running: true
+    repeat: true
+    onTriggered: {
+      var key = root.hourKey()
+      if (key === root.lastHour) return
+      root.lastHour = key
+      root.fetch(false)
+    }
+  }
+
+  // omarchy-shell io.github.chrisandtre.bing-wallpaper fetch | refresh | open | apply <when> | scene | ahead
   IpcHandler {
     target: "io.github.chrisandtre.bing-wallpaper"
 
@@ -144,5 +275,9 @@ Item {
     function refresh(): void { root.fetch(true) }
     function open(): void { root.openStory("") }
     function apply(when: string): void { root.apply(when) }
+    // Put this hour's living-scene frame on screen now.
+    function scene(): void { root.run(["scene"]) }
+    // Start the scene's AI pass now (no-op while one runs).
+    function ahead(): void { root.startAhead() }
   }
 }

@@ -16,6 +16,9 @@ BarWidget {
   property var state: ({})
   // Parsed archive.json: this week's pictures with the palette each would give.
   property var archive: ({})
+  // Parsed scene.json: the living scene's current frame, sun, weather and the
+  // day's frames, written by lib/scene.sh. Read by the panel.
+  property var scene: ({})
 
   readonly property string script: String(Qt.resolvedUrl("bin/bing-wallpaper")).replace(/^file:\/\//, "")
 
@@ -115,6 +118,16 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: root.archive = Model.parseState(text())
     onLoadFailed: root.archive = ({})
+  }
+
+  FileView {
+    id: sceneFile
+    path: root.stateHome + "/bing-wallpaper/scene.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.scene = Model.parseState(text())
+    onLoadFailed: root.scene = ({})
   }
 
   // ---- Detail panel plumbing (same shape contract as omarchy.weather so

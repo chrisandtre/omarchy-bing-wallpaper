@@ -1,0 +1,14 @@
+{"latitude":39.65,"longitude":-104.99,"generationtime_ms":0.5,"utc_offset_seconds":-25200,"timezone":"America/Denver","timezone_abbreviation":"GMT-7","elevation":1636,
+"current_units":{"time":"unixtime","interval":"seconds","temperature_2m":"°C","weather_code":"wmo code","cloud_cover":"%","precipitation":"mm","snowfall":"cm","visibility":"m","wind_speed_10m":"km/h","wind_direction_10m":"°"},
+"current":{"time":1796955300,"interval":900,"temperature_2m":6.6,"weather_code":3,"cloud_cover":88,"precipitation":0,"snowfall":0,"visibility":15000,"wind_speed_10m":11,"wind_direction_10m":200},
+"hourly_units":{"time":"unixtime","temperature_2m":"°C","weather_code":"wmo code","cloud_cover":"%","precipitation":"mm","snowfall":"cm","visibility":"m","wind_speed_10m":"km/h","wind_direction_10m":"°"},
+"hourly":{
+"time":[1796947200,1796950800,1796954400,1796958000,1796961600,1796965200,1796968800,1796972400],
+"temperature_2m":[8,7.5,7.1,6,5,4,1,-2],
+"weather_code":[0,1,2,3,61,null,73,45],
+"cloud_cover":[5,20,50,95,100,100,100,100],
+"precipitation":[0,0,0,0,1.2,0,0,0],
+"snowfall":[0,0,0,0,0,0,2.4,0],
+"visibility":[30000,28000,25000,20000,8000,null,900,null],
+"wind_speed_10m":[5,6,9.7,12,15,10,20,3],
+"wind_direction_10m":[180,190,136,270,300,300,10,90]}}
