@@ -15,13 +15,16 @@
 #   bing-wallpaper open [when]       Open the story behind a picture in the browser
 #   bing-wallpaper backgrounds       Open the generated backgrounds folder
 #   bing-wallpaper next              Print when the next Bing image is expected
-#   bing-wallpaper install-deps      Install ImageMagick (needed by the screensaver)
+#   bing-wallpaper install-deps      Install ImageMagick (needed by the living scene and the screensaver)
 #   bing-wallpaper lock-screen       Re-sync the Bing lock screen design with the setting
 #   bing-wallpaper check-update      Ask GitHub now whether a newer release is out
 #   bing-wallpaper parallax          Drift the screensaver between effects (run by the service)
-#   bing-wallpaper scene [--ahead]   Put this hour's living-scene frame on screen; --ahead also
-#                                    paints AI keyframes for the rest of the day (needs a key)
+#   bing-wallpaper scene [--ahead] [--at EPOCH]
+#                                    Put this hour's living-scene frame on screen; --ahead also
+#                                    paints AI keyframes for the rest of the day (needs a key);
+#                                    --at puts up the frame for that time (epoch seconds) instead
 #   bing-wallpaper day [--sky S] [FILE]  Render today hour by hour into a contact sheet
+#                                    (needs the living scene on)
 #   bing-wallpaper ai-key <anthropic|gemini|openai> [--remove]
 #                                    Store an API key read from stdin (never from the command line)
 #   bing-wallpaper ai-key status     Show which AI keys are stored, today's AI use and its estimated cost
@@ -213,18 +216,32 @@ need() {
 
 # ------------------------------------------------------------------ settings
 
-# Find our inline entry anywhere shell.json can hold it: the bar layout
-# sections for a bar widget, or plugins[] for a headless install.
+# Every place shell.json can hold our entry, as a jq array: any of the bar
+# layout's sections (left, centerBegin, center, centerEnd, right, tray; a
+# manifest's "center" is centerEnd, beside the clock) for a bar widget, or
+# plugins[] for a headless install.
+setting_entries_jq() {
+  printf '%s' '[
+    (.bar.layout // {} | if type == "object" then .[] else empty end | arrays | .[]),
+    (.plugins // [] | arrays | .[])
+  ]'
+}
+
+# Our entry's settings: the first entry for us, as Omarchy reads it and
+# set_setting writes it, so one written as the bare id is {id} and carries
+# none. With no shell.json every setting is its default; one that cannot be
+# read (a hand edit that broke it, a write caught halfway) is no reason to
+# spend money, so AI paintings a day then reads as unreadable, which is Off
+# (and load_settings marks the run, see main).
 setting_entry() {
-  [[ -f $SHELL_JSON ]] || { echo '{}'; return; }
-  "$JQ" -c --arg id "$PLUGIN_ID" '
-    [
-      (.bar.layout // {} | .left // [], .center // [], .right // [] | .[]),
-      (.plugins // [] | .[])
-    ]
-    | map(select(type == "object" and .id == $id))
+  local entry
+  # A link that leads nowhere is a file that cannot be read, not a missing one.
+  [[ -e $SHELL_JSON || -L $SHELL_JSON ]] || { echo '{}'; return; }
+  entry=$("$JQ" -c --arg id "$PLUGIN_ID" "$(setting_entries_jq)"'
+    | map(if . == $id then {id: $id} else . end | select(type == "object" and .id == $id))
     | .[0] // {}
-  ' "$SHELL_JSON" 2>/dev/null || echo '{}'
+  ' "$SHELL_JSON" 2>/dev/null) && [[ -n $entry ]] || entry='{"aiDailyLimit":"unreadable"}'
+  printf '%s\n' "$entry"
 }
 
 # Seconds written with a double quote, as a map shows them (39°44'21.1"N),
@@ -239,13 +256,18 @@ setting_input() {
 load_settings() {
   local entry key env_key value
   entry=$(setting_entry)
+  SETTINGS_UNREADABLE=0
+  [[ $entry == '{"aiDailyLimit":"unreadable"}' ]] && SETTINGS_UNREADABLE=1
   declare -gA SETTINGS=()
   for key in "${!DEFAULTS[@]}"; do
     # Not `.[$k] // empty`: that treats a stored `false` as missing, and every
     # boolean setting turned off would silently read back as its default.
-    # A JSON number is read as the panel reads it: 4.0 and 4 are both 4.
+    # A JSON number is read as the panel reads it: 4.0 and 4 are both 4. So
+    # is text with a control character in it ("8\n"): no value at all, which
+    # the shell's $(...) would otherwise make "8" by dropping the newline.
     value=$("$JQ" -r --arg k "$key" \
-      '.[$k] | if . == null then empty elif type == "number" then (. + 0 | tostring) else tostring end' <<<"$entry")
+      '.[$k] | if . == null then empty elif type == "number" then (. + 0 | tostring)
+        elif type == "string" and (explode | any(. < 32 or . == 127)) then "\u0001" else tostring end' <<<"$entry")
     env_key="BING_WALLPAPER_$(tr '[:lower:]' '[:upper:]' <<<"$key")"
     if [[ -n ${!env_key:-} ]]; then
       value="${!env_key}"
@@ -254,7 +276,13 @@ load_settings() {
     setting_input "$key" "$value"; value=$REPLY
     # A value the setter would refuse (a hand edit of shell.json, a stray
     # environment variable) is not passed on; the default stands in for it.
-    valid_setting_value "$key" "$value" || value="${DEFAULTS[$key]}"
+    # AI paintings a day is the one that costs money and sends the picture
+    # away, so a value there that cannot be read (false, -1, "none"), or a
+    # shell.json that cannot be read (setting_entry), turns it off instead;
+    # only a missing or empty one is the default.
+    if ! valid_setting_value "$key" "$value"; then
+      if [[ $key == aiDailyLimit ]]; then value=0; else value="${DEFAULTS[$key]}"; fi
+    fi
     # A number as the code that does arithmetic on it reads it: "08" is 8.
     if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then value=$((10#$value)); fi
     SETTINGS[$key]="$value"
@@ -302,7 +330,8 @@ valid_setting_value() {
                          [[ $value =~ ^(true|false)$ ]] ;;
     sceneClock)          [[ $value =~ ^(here|scene)$ ]] ;;
     # "auto", "timezone", "lat,lon", or a place name for Open-Meteo's geocoder.
-    sceneLocation)       [[ $value == auto || $value =~ ^-?[0-9]{1,2}(\.[0-9]+)?,[[:space:]]*-?[0-9]{1,3}(\.[0-9]+)?$ ||
+    sceneLocation)       [[ $value != *[[:cntrl:]]* ]] &&
+                         [[ $value == auto || $value =~ ^-?[0-9]{1,2}(\.[0-9]+)?,\ *-?[0-9]{1,3}(\.[0-9]+)?$ ||
                             ( ${#value} -le 80 && $value =~ ^[^[:cntrl:]\"\\\$\`]+$ ) ]] ;;
     units)               [[ $value =~ ^(auto|metric|imperial)$ ]] ;;
     aiProvider)          [[ $value =~ ^(auto|gemini|openai|off)$ ]] ;;
@@ -314,14 +343,32 @@ valid_setting_value() {
   esac
 }
 
-# Write one setting onto our inline entry. The shell hot-reloads shell.json,
-# so the widget picks the change up immediately.
-set_setting() {
-  local key="$1" value="$2" tmp jq_value
+# Everything `set` refuses, checked before it waits for a running refresh:
+# an unknown setting, a value it would not keep, no shell.json, one that cannot
+# be read, or no entry of ours in it.
+set_setting_check() {
+  local key="$1" value="$2"
   [[ -n ${DEFAULTS[$key]+_} ]] || fail "unknown setting '$key' (known: ${!DEFAULTS[*]})"
   setting_input "$key" "$value"; value=$REPLY
   valid_setting_value "$key" "$value" || fail "invalid value '$value' for $key"
   [[ -f $SHELL_JSON ]] || fail "$SHELL_JSON does not exist; enable the plugin first"
+  # A file that cannot be read is not the same as a missing entry; without our
+  # entry there is nothing to change, and the setting would not take: say so
+  # rather than report a change that did not happen.
+  "$JQ" -e 'type == "object"' "$SHELL_JSON" >/dev/null 2>&1 ||
+    fail "$SHELL_JSON cannot be read as JSON (a hand edit?); fix it first"
+  "$JQ" -e --arg id "$PLUGIN_ID" "$(setting_entries_jq)"' | any(. == $id or (type == "object" and .id == $id))' \
+    "$SHELL_JSON" >/dev/null 2>&1 ||
+    fail "$SHELL_JSON has no entry for $PLUGIN_ID; enable the plugin first (omarchy plugin enable $PLUGIN_ID)"
+}
+
+# Write one setting onto our inline entry. The shell hot-reloads shell.json,
+# so the widget picks the change up immediately. A shell.json that is a link
+# (a dotfiles checkout) is written where it leads, keeping its permissions.
+set_setting() {
+  local key="$1" value="$2" tmp jq_value target
+  set_setting_check "$key" "$value"
+  setting_input "$key" "$value"; value=$REPLY
   # Stored as the decimal number it was checked as ("08" is 8).
   if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then value=$((10#$value)); fi
 
@@ -333,15 +380,19 @@ set_setting() {
     *) if [[ ${DEFAULTS[$key]} =~ ^[0-9]+$ ]]; then jq_value="$value"; else jq_value=$("$JQ" -Rn --arg v "$value" '$v'); fi ;;
   esac
 
-  tmp=$(mktemp "$SHELL_JSON.XXXXXX")
-  if jq --arg id "$PLUGIN_ID" --arg key "$key" --argjson value "$jq_value" '
-    def patch: if type == "array" then map(if type == "object" and .id == $id then .[$key] = $value else . end) else . end;
-    .bar.layout.left |= patch
-    | .bar.layout.center |= patch
-    | .bar.layout.right |= patch
-    | .plugins |= patch
-  ' "$SHELL_JSON" >"$tmp"; then
-    "$MV" "$tmp" "$SHELL_JSON"
+  target=$(readlink -f -- "$SHELL_JSON") || fail "could not update $SHELL_JSON"
+  tmp=$(mktemp "$target.XXXXXX") || fail "could not update $SHELL_JSON"
+  # Every section the entry may sit in; one written as the bare id becomes an
+  # object to hold the setting, as Omarchy itself reads it. Sections and
+  # plugins[] that are not there are not added.
+  if "$JQ" --arg id "$PLUGIN_ID" --arg key "$key" --argjson value "$jq_value" '
+    def patch: map(if . == $id then {id: $id} else . end
+                   | if type == "object" and .id == $id then .[$key] = $value else . end);
+    if (.bar.layout | type) == "object" then .bar.layout |= map_values(if type == "array" then patch else . end) else . end
+    | if (.plugins | type) == "array" then .plugins |= patch else . end
+  ' "$target" >"$tmp"; then
+    chmod --reference="$target" -- "$tmp" 2>/dev/null || true
+    "$MV" -f -- "$tmp" "$target" || { rm -f -- "$tmp"; fail "could not update $SHELL_JSON"; }
   else
     rm -f "$tmp"
     fail "could not update $SHELL_JSON"
@@ -528,16 +579,35 @@ download_image() {
   return 1
 }
 
+# Pictures older than retentionDays go, by the date in their name. Bing dates
+# them in the market's day, which can be a day behind this computer's (en-US
+# seen from Europe or Asia in the morning), so a day's grace keeps the oldest
+# picture the panel still offers; and the picture in use, with its frames, and
+# whatever the wallpaper shows are never removed.
 prune_backgrounds() {
-  local keep_days="${SETTINGS[retentionDays]}" cutoff file stamp
-  cutoff=$(date -d "-$keep_days days" +%s)
+  local keep_days="${SETTINGS[retentionDays]}" cutoff file stamp image cur i=0
+  local -a spare=()
+  cutoff=$(date -d "-$(( keep_days + 1 )) days" +%Y%m%d)
+  image=$(state_get image)
+  cur=$(scene_current_background 2>/dev/null) || cur=""
   rm -f -- "$BACKGROUNDS_DIR"/*.part 2>/dev/null
   for file in "$BACKGROUNDS_DIR"/????-??-??-*; do
     [[ -f $file ]] || continue
+    [[ -n $image && ( $file == "$image" || $file == "${image%.jpg}"-live-* ) ]] && continue
+    [[ -n $cur && $(readlink -f -- "$file") == "$cur" ]] && continue
     stamp=$(basename "$file" | cut -c1-10)
-    if [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && (( $(date -d "$stamp" +%s 2>/dev/null || echo 0) < cutoff )); then
+    if [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && (( 10#${stamp//-/} < 10#$cutoff )); then
       rm -f -- "$file"
+    else
+      spare+=("$file")
     fi
+  done
+  # However long the retention, the folder keeps room for one more picture
+  # under its cap (download_image refuses past it): the oldest go first.
+  while (( i < ${#spare[@]} )) &&
+        (( $(backgrounds_bytes) + BING_IMAGE_MAX_BYTES > BING_STORE_MAX_BYTES )); do
+    rm -f -- "${spare[i]}"
+    i=$(( i + 1 ))
   done
 }
 
@@ -1393,7 +1463,7 @@ check_update() {
 # ------------------------------------------------------------------- fetch
 
 cmd_fetch() {
-  local force=0 day=0 want_date=""
+  local force=0 day=0 want_date="" bg_image="" theme_after_scene=0 old
   while (( $# > 0 )); do
     case "$1" in
       --force | -f) force=1 ;;
@@ -1467,18 +1537,34 @@ cmd_fetch() {
      [[ $(archive_get market) == "$market" ]] &&
      [[ $(archive_get mode) == "$mode" ]] &&
      [[ $(archive_get extractMode) == "${SETTINGS[extractMode]}" ]] &&
-     [[ $(archive_get wanted) == "$(archive_count)" ]]; then
+     [[ $(archive_get wanted) == "$(archive_count)" ]] &&
+     [[ $(state_get theme) != pending && $(state_get status) != fetching ]]; then
     # Nothing new from Bing, but the hour or the weather may have moved on.
     scene_sync
     return 0
   fi
 
+  # A refresh cut off partway (its theme still pending, or before it wrote
+  # anything) is redone with the picture the state holds, one picked in the
+  # panel included, and put up again, until that picture's own changeover:
+  # the time Bing's next would have replaced it anyway, which no failed tick
+  # moves.
+  local redo=0 held_until held_date
+  held_until=$(state_get nextImage) held_date=$(state_get date)
+  if (( ! force )) && [[ -z $want_date && -n $held_date &&
+        ( $(state_get theme) == pending || $(state_get status) == fetching ) &&
+        $(state_get market) == "$market" && $held_until =~ ^[0-9]+$ ]] && (( now < held_until )); then
+    want_date=$held_date redo=1
+  fi
+
   write_state status=fetching updatedAt="$(now_iso)"
 
+  # Without Bing (offline), the hour and the weather still move on.
   local images
   if ! images=$(fetch_metadata "$market") || [[ -z $images || $("$JQ" 'length' <<<"$images") -eq 0 ]]; then
     write_state status=error error="Could not reach Bing for market $market" nextCheck=$(( now + 600 ))
     log "could not fetch Bing metadata for $market"
+    scene_sync
     return 1
   fi
 
@@ -1487,7 +1573,9 @@ cmd_fetch() {
   if [[ -n $want_date ]]; then
     local compact="${want_date//-/}"
     day=$("$JQ" -r --arg d "$compact" 'to_entries[] | select(.value.startdate == $d) | .key' <<<"$images" | "$HEAD" -1)
-    # The picture on screen is still fine, so this is a CLI error, not a state.
+    # A redo whose picture has just left Bing's list goes to today's. Asked
+    # for, the picture on screen is still fine: a CLI error, not a state.
+    if [[ -z $day ]] && (( redo )); then day=0; fi
     [[ -n $day ]] || { write_state status=ok; fail "Bing has no picture for $want_date in $market"; }
   fi
 
@@ -1506,9 +1594,13 @@ cmd_fetch() {
 
   local resolution="cached"
   if [[ ! -s $image ]]; then
+    # Room first: the folder's cap would otherwise refuse the download, and
+    # the prune at the end of a refresh would never be reached.
+    prune_backgrounds
     if ! resolution=$(download_image "$urlbase" "$image"); then
       write_state status=error error="Image download failed" nextCheck=$(( now + 600 ))
       log "could not download $urlbase"
+      scene_sync
       return 1
     fi
   fi
@@ -1527,11 +1619,20 @@ cmd_fetch() {
     next_check=$next_flip
   fi
 
-  local changed=0 theme_status="skipped"
+  # A refresh cut off between the new picture's state and its theme (a shell
+  # restart, the job's deadline) left the theme owed (pending, below), maybe
+  # with the last picture still on the desktop: that is redone in full. With
+  # nothing changed, the theme's last status stands (aether missing, say).
+  local changed=0 theme_status
   if [[ $(state_get imageId) != "$image_id" || $(state_get mode) != "$mode" ||
         $(state_get extractMode) != "${SETTINGS[extractMode]}" ||
-        $(state_get applyTheme) != "${SETTINGS[applyTheme]}" || $force == 1 ]]; then
+        $(state_get applyTheme) != "${SETTINGS[applyTheme]}" || $force == 1 ||
+        $(state_get theme) == pending || $redo == 1 ]]; then
     changed=1
+    theme_status="skipped"
+  else
+    theme_status=$(state_get theme)
+    theme_status=${theme_status:-skipped}
   fi
 
   if (( changed )); then
@@ -1545,11 +1646,18 @@ cmd_fetch() {
 
     # With the living scene on, the desktop gets this hour's frame of the new
     # picture (below) instead of the original, without the original flashing
-    # up first.
-    local bg_image="$image"
+    # up first; the theme then follows the frame (see the end of the scene's
+    # turn below).
+    bg_image="$image"
     scene_enabled && relight_available && bg_image=""
-    if [[ $theme_status == applied ]]; then
-      apply_theme_and_background "$image" "$bg_image" || theme_status="apply-failed"
+    if [[ $theme_status == applied && -z $bg_image ]]; then
+      theme_after_scene=1
+    elif [[ $theme_status == applied ]]; then
+      # A theme that would not apply still leaves the picture on the desktop.
+      apply_theme_and_background "$image" "$bg_image" || {
+        theme_status="apply-failed"
+        omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
+      }
     elif [[ -n $bg_image ]]; then
       omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
     fi
@@ -1560,7 +1668,8 @@ cmd_fetch() {
     imageId="$image_id" image="$image" date="$date_fmt" market="$market" day="$day" \
     title="$title" copyright="$copyright" link="$link" \
     mode="$mode" modeSetting="${SETTINGS[mode]}" extractMode="${SETTINGS[extractMode]}" \
-    applyTheme="${SETTINGS[applyTheme]}" theme="$theme_status" resolution="$resolution" \
+    applyTheme="${SETTINGS[applyTheme]}" theme="$( (( theme_after_scene )) && echo pending || echo "$theme_status")" \
+    resolution="$resolution" \
     nextCheck="$next_check" nextImage="$next_image" updatedAt="$(now_iso)"
 
   # The living scene. A new picture brings its own story and coordinates
@@ -1571,9 +1680,26 @@ cmd_fetch() {
     # Yesterday's frame must not pass for today's if this sync fails.
     write_state sceneImage=""
     scene_sync --own
-    [[ $(state_get sceneImage) == "${image%.jpg}"$SCENE_LIVE_GLOB ]] || omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
+    # Only if the original was held back for the frame: set once, not twice
+    # (each set restarts the wallpaper).
+    [[ -n $bg_image || $(state_get sceneImage) == "${image%.jpg}"$SCENE_LIVE_GLOB ]] ||
+      omarchy-theme-bg-set "$image" >/dev/null 2>&1 || true
   else
     scene_sync
+  fi
+
+  # The theme goes on once this picture is on the desktop. Omarchy copies the
+  # theme's backgrounds when it applies it and offers them in its picker, so
+  # the last picture's relit frame must be gone from them by then; removed
+  # any earlier, it would leave the wallpaper pointing at nothing while this
+  # hour's frame is drawn.
+  if (( theme_after_scene )); then
+    for old in "$BACKGROUNDS_DIR"/*$SCENE_LIVE_GLOB; do
+      [[ -f $old && $old != "${image%.jpg}"-live-* ]] || continue
+      [[ $(readlink -f -- "$old") == "$(scene_current_background)" ]] || rm -f -- "$old"
+    done
+    apply_theme_and_background "$image" "" || theme_status="apply-failed"
+    write_state theme="$theme_status"
   fi
 
   # A new picture needs new art. Setting changes were handled above.
@@ -1650,9 +1776,10 @@ cmd_backgrounds() {
   detach_to "$BACKGROUNDS_DIR" xdg-open
 }
 
-# The screensaver needs ImageMagick, which is not guaranteed on a stock
-# Omarchy box. Installing it needs a sudo password, so this has to be run from a
-# terminal -- the panel launches one rather than trying to do it in the service.
+# The living scene and the screensaver need ImageMagick, which is not
+# guaranteed on a stock Omarchy box. Installing it needs a sudo password, so
+# this has to be run from a terminal -- the panel launches one rather than
+# trying to do it in the service.
 cmd_install_deps() {
   if command -v magick >/dev/null 2>&1; then
     echo "ImageMagick is already installed."
@@ -1660,9 +1787,9 @@ cmd_install_deps() {
   fi
   command -v omarchy-pkg-add >/dev/null 2>&1 ||
     fail "omarchy-pkg-add not found; install the 'imagemagick' package manually"
-  echo "Installing ImageMagick (needed to render the screensaver)..."
+  echo "Installing ImageMagick (needed to render the living scene and the screensaver)..."
   omarchy-pkg-add imagemagick || fail "could not install imagemagick"
-  echo "Done. Turn the screensaver setting on again to render today's picture."
+  echo "Done. The living scene picks it up within fifteen minutes (or now: bing-wallpaper scene); turn the screensaver setting on again to render its art."
 }
 
 cmd_next() {
@@ -1703,6 +1830,9 @@ cmd_day() {
     shift
   done
   need jq
+  # The preview asks where you are and what the sky is doing, as the scene
+  # does: not while it is off.
+  scene_enabled || fail "the living scene is off, so its day is not rendered and nothing is looked up for it (bing-wallpaper set scene true)"
   relight_available || fail "the preview needs ImageMagick (bing-wallpaper install-deps)"
   out=${out:-$SCENE_DIR/today.jpg}
   mkdir -p "$(dirname "$out")"
@@ -1753,6 +1883,16 @@ main() {
   # a caller asking for status or archive JSON gets all of it.
   case "$cmd" in fetch | apply | parallax | scene) bound_output ;; esac
   load_settings
+  # A shell.json that cannot be read still holds your choices: nothing that
+  # would act on the defaults instead (put Bing's theme over yours, hand the
+  # lock screen back, relight a picture you keep as it is) runs until it is
+  # fixed. The service's refreshes just wait.
+  if (( SETTINGS_UNREADABLE )); then
+    case "$cmd" in
+      fetch | scene | parallax) log "bing-wallpaper: $SHELL_JSON cannot be read as JSON; nothing changed until it is fixed"; exit 0 ;;
+      apply | next | lock-screen | day) fail "$SHELL_JSON cannot be read as JSON (a hand edit?); fix it first" ;;
+    esac
+  fi
   case "$cmd" in
     fetch) cmd_fetch "$@" ;;
     apply) cmd_apply "$@" ;;
@@ -1761,6 +1901,13 @@ main() {
     settings) print_settings ;;
     set)
       [[ $# -eq 2 ]] || fail "usage: bing-wallpaper set <key> <value>"
+      # A refresh already running read the settings before this change and
+      # would act on them after it (draw the screensaver art just handed
+      # back): let it finish first. Refreshes that start meanwhile skip. A
+      # change that would be refused is refused without the wait.
+      set_setting_check "$1" "$2"
+      exec 9>"$LOCK_FILE"
+      flock -w 300 9 || fail "a refresh is still running; try again in a minute"
       set_setting "$1" "$2"
       if [[ $1 == sceneLocation ]] && scene_coords_like "$2" && ! scene_parse_coords "$2" >/dev/null; then
         log "bing-wallpaper: '$2' looks like coordinates but cannot be read, so it is not looked up as a place either; \"here\" stays your time zone's city. Try 39.74,-104.99 or 39°44′N 104°59′W."

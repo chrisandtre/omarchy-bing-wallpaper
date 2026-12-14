@@ -40,10 +40,17 @@ Item {
     g = Math.min(1, Math.max(0, g))
     return g * g * (3 - 2 * g)
   }
+  // Only where the shader can draw: the haze hides the picture it distorts,
+  // so on Qt Quick's software renderer, or with a shader that failed to load,
+  // it must step aside rather than leave the screen empty.
   readonly property bool on: heat > 0 && !paused && source !== null && source.visible
+                             && GraphicsInfo.api !== GraphicsInfo.Software && effect.status !== ShaderEffect.Error
   readonly property real strength: on ? (0.4 + 0.6 * Math.min(1, Math.max(0, heat))) * gustAt(time) : 0
-  // Time for the shader only moves while there is something to move.
-  readonly property real shaderTime: strength > 0 ? time : 0
+  // Time for the shader only moves while there is something to move. It goes
+  // to the GPU as a 32-bit float, which after days of a growing clock steps in
+  // tenths of a second: an hour's worth is plenty (the jump at the turn can
+  // show only mid-gust, once an hour).
+  readonly property real shaderTime: strength > 0 ? time % 3600 : 0
 
   visible: on
 
@@ -57,6 +64,7 @@ Item {
   }
 
   ShaderEffect {
+    id: effect
     anchors.fill: parent
     property variant source: picture
     property real time: root.shaderTime

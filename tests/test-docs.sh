@@ -58,9 +58,38 @@ t_ok "bing-wallpaper help prints no code" eval '! grep -q "set -o pipefail" <<<"
 fhelp=$(env -i HOME="$T/home" XDG_RUNTIME_DIR="$T" PATH=/usr/bin:/bin bash "$SCRIPT" fetch --help 2>&1)
 t_eq "bing-wallpaper fetch --help prints the same usage" "$help" "$fhelp"
 
+# A host is matched whole: api.open-meteo.com is not found inside
+# geocoding-api.open-meteo.com.
+has_host() { grep -qE "(^|[^A-Za-z0-9.-])${1//./\\.}([^A-Za-z0-9.-]|\\.?$|\\.[^A-Za-z0-9])"; }
 for url in $(grep -ohE 'https://[A-Za-z0-9.-]+' "$SCRIPT" "$ROOT"/lib/*.sh | sort -u); do
-  t_ok "README names the host ${url#https://}" grep -qF "${url#https://}" "$README"
+  t_ok "README names the host ${url#https://}" has_host "${url#https://}" <"$README"
 done
 t_ok "README credits Open-Meteo (CC BY 4.0)" grep -q 'Weather data by Open-Meteo.com' "$README"
+
+# A host the scripts talk to is in this release's list of new network hosts or
+# in an earlier release's entry, so an upgrade's notes never hide one. The
+# update check's api.github.com came with 0.7.0 ("asks GitHub").
+entry=$(awk -v v="## [$version]" 'index($0, v) == 1 { on = 1; next } /^## \[/ { on = 0 } on' "$ROOT/CHANGELOG.md")
+newhosts=$(awk '/^- New network hosts/ { on = 1; print; next } on && /^(- |#)/ { on = 0 } on' <<<"$entry")
+older=$(awk -v v="## [$version]" 'index($0, v) == 1 { seen = 1; next } seen && /^## \[/ { on = 1 } on' "$ROOT/CHANGELOG.md")
+t_ok "CHANGELOG's $version entry lists its new network hosts" test -n "$newhosts"
+host_in_changelog() { has_host "$1" <<<"$newhosts" || has_host "$1" <<<"$older"; }
+for url in $(grep -ohE 'https://[A-Za-z0-9.-]+' "$SCRIPT" "$ROOT"/lib/*.sh | sort -u); do
+  host=${url#https://}
+  [[ $host == api.github.com ]] && continue
+  t_ok "CHANGELOG names $host as new or in an earlier release" host_in_changelog "$host"
+done
+
+# Every picture the README shows is in the repository.
+for img in $(grep -oE 'src="[^"]+"|\]\([^)]+\.(png|jpg|jpeg|webp|gif|svg)\)' "$README" |
+             sed -E 's/^src="(.*)"$/\1/; s/^\]\((.*)\)$/\1/' | grep -v '^https\?:' | sort -u); do
+  t_ok "README's picture $img is in the repository" test -f "$ROOT/$img"
+done
+
+# A bare Color can resolve to something else in a panel's scope; Omarchy's own
+# panels write Commons.Color, and so does this plugin (tests/omarchy-check.sh
+# checks the same on a real shell).
+bare=$(grep -nE '(^|[^A-Za-z.])Color\.[a-z]' "$ROOT"/*.qml "$ROOT"/scene/*.qml "$ROOT"/lock/*.qml | sed "s|$ROOT/||")
+t_eq "every theme colour in the QML is read as Commons.Color" "" "$bare"
 
 t_done

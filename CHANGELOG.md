@@ -4,21 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.8.0] - 2026-12-11
+## [0.8.0] - 2026-12-14
+
+The living scene is on after the upgrade: today's picture follows your day and
+weather from the next refresh, and one notification says so (unless
+notifications are off). It asks Open-Meteo for the weather and, unless
+Omarchy's weather has a place set that it can use, `geo.omarchy.org` where your
+network is; `bing-wallpaper set sceneLocation timezone` (the script is
+`bin/bing-wallpaper` in the plugin's folder) uses your time zone's city instead
+of asking where you are (the weather still comes from Open-Meteo). Nothing is sent to an AI service unless you store a key. To
+keep the picture as Bing took it, switch off **Living scene** in the panel or
+run `bing-wallpaper set scene false`.
+Upgrade with `omarchy plugin update io.github.chrisandtre.bing-wallpaper`, then
+`omarchy restart shell` (the panel's new controls and the living layer need the
+restart). The living scene needs ImageMagick: `bing-wallpaper install-deps`.
 
 ### Added
 
-- **A new preview and README animations** showing the living scene: one
-  picture relit from dawn to night (`preview.jpg`, which replaces
-  `preview.png` as the marketplace preview), a day hour by hour, a storm, snow
-  and stars on the living layer, and heat haze close up.
-- **`tests/omarchy-check.sh`**, run on an Omarchy machine after each
-  `omarchy update`: Omarchy's manifest validator and widget preview, every
-  `qs.Commons` member and `qs.Ui` component the QML uses checked by name
-  against the installed shell, the running shell's log for this plugin's
-  errors, ShellCheck and the tests. The panel reads theme colours as
-  `Commons.Color`, as Omarchy's own panels do: a bare `Color` resolved to
-  nothing in Omarchy's preview.
 - **Living scene.** Today's picture now lives through the day. Every hour the
   wallpaper is re-rendered for where the sun is and what the weather is doing:
   at your place by default (`sceneClock=here`), or at the picture's own
@@ -27,12 +29,13 @@ All notable changes to this project are documented here. The format follows
   rains outside. The sun is computed locally from the NOAA solar equations
   (`lib/sun.awk`); the weather comes from Open-Meteo, for coordinates rounded
   to two decimals, about once an hour. "Here" out of the box is the place set
-  for Omarchy's own weather, else where your network is (`geo.omarchy.org`,
-  the lookup Omarchy's weather panel uses, at most every six hours; a place
-  on another clock than the computer's, as a VPN's may be, is named in the
-  panel but not used), else your time zone's principal city; the panel always
-  says which. `sceneLocation timezone` keeps to that city and looks nothing
-  up. `sceneLocation` also takes
+  for Omarchy's own weather (followed as set, on any clock; one Omarchy kept
+  only by name is looked up once with Open-Meteo's geocoder), else where your
+  network is (`geo.omarchy.org`, the lookup Omarchy's weather panel uses, at
+  most every six hours; a place on another clock than the computer's, as a
+  VPN's may be, is named in the panel but not used), else your time zone's
+  principal city; the panel always says which. `sceneLocation timezone` keeps
+  to that city and looks nothing up. `sceneLocation` also takes
   a place name (looked up once with Open-Meteo's geocoder; a name it does
   not know is tried again a day later; a postcode works too, and `set` keeps
   it as text, so `02134` keeps its zero) or coordinates
@@ -40,8 +43,11 @@ All notable changes to this project are documented here. The format follows
   `+39.74-104.99`, `39°44′21″N 104°59′05″W`, a map's `39°44'21.1"N ...` or
   decimal commas, `48,8566 2,3522`); text that looks like coordinates, a
   plus code included, is never sent to the geocoder, even when it cannot be
-  read, and `set` says so. On by default; `scene=false` puts
-  the original picture back. The theme keeps the original picture's palette.
+  read, and `set` says so. On by default; `scene=false` puts the original
+  picture back and takes its frame out of the theme's backgrounds folder (the
+  rendered frames and caches stay in `~/.local/state/bing-wallpaper/scene/`,
+  each picture's folder going two days after it stops being today's), and
+  `day` then renders nothing. The theme keeps the original picture's palette.
 - **Local relighting engine** (`lib/relight.sh`): ImageMagick only, no key, no
   upload. A light model for the sun's height grades exposure, colour and
   saturation; where the picture has a sky it gets a new one that keeps the
@@ -73,18 +79,22 @@ All notable changes to this project are documented here. The format follows
   plus two: a check per painting and two tries a day at a scene bible. At the
   limit the rest of the day is relit locally, and the count starts again at
   midnight on your computer. Off (`0`, or `off`) sends nothing to any AI
-  service, even with keys stored. The panel and `bing-wallpaper ai-key status`
+  service, even with keys stored, and so does a value in `shell.json` it
+  cannot read (`false`, `-1`, `"none"`) or a `shell.json` that is not valid
+  JSON; only a missing or empty one is the default 8.
+  The panel and `bing-wallpaper ai-key status`
   show today's use with an estimated cost at December 2026 list prices (none
   for a model the plugin has no price for; the limit still applies), and
   storing a key says what it will use.
 - The first time the living scene changes the wallpaper, one notification
-  says so and where to switch it off.
+  says so and where to switch it off (none with `notify=false`).
 - **Living layer.** A click-through window per screen on the Bottom layer,
   above Omarchy's wallpaper and below every window, shows the hour's frame with
   a slow drift and eight-second crossfades between hours, with rain that leans
   in the wind, snow, fog banks, lightning and twinkling stars kept to the sky,
   heat haze shimmering along the horizon in gusts on a scorching dry afternoon
-  (from a feels-like of 35 °C / 95 °F, with Motion on; a GPU shader, no AI),
+  (from a feels-like of 35 °C / 95 °F, with Motion on; a GPU shader, no AI,
+  left out where the shell draws without one),
   and a quiet caption with the place, the time and the weather (`sceneLayer`,
   `sceneMotion`, `sceneCaption`). Its motion pauses whenever a window or a
   special workspace is open, it stops drawing under a fullscreen app, and it
@@ -103,13 +113,22 @@ All notable changes to this project are documented here. The format follows
 - Settings: `scene`, `sceneClock`, `sceneLocation`, `sceneLayer`,
   `sceneMotion`, `sceneCaption`, `units`, `aiProvider`, `aiModel`,
   `aiClaudeModel`, `aiCritic`, `aiDailyLimit`.
+- **A new preview and README animations** showing the living scene: one
+  picture relit from dawn to night (`preview.jpg`, which replaces
+  `preview.png` as the marketplace preview), a day hour by hour, a storm, snow
+  and stars on the living layer, and heat haze close up.
+- **`tests/omarchy-check.sh`**, run on an Omarchy machine after each
+  `omarchy update`: Omarchy's manifest validator and widget preview, every
+  `qs.Commons` member and `qs.Ui` component the QML uses checked by name
+  against the installed shell, the running shell's log for this plugin's
+  errors, ShellCheck and the tests.
 - Tests: `tests/run.sh` checks the sun against reference ephemerides, the
   weather codes, geocoding and forecasts from fixtures, the AI clients against
   a mock `curl`, the relighting engine, settings validation, the panel's
   logic (with `node`), and the README against the code, without network or
-  keys. CI runs them under gawk and
-  mawk on a pinned Ubuntu 24.04 runner, and ShellCheck now covers `lib/` and
-  `tests/` too.
+  keys. CI runs them on a pinned Ubuntu 24.04 runner (the sun, the picture
+  analysis and the location parser under both gawk and mawk), and ShellCheck
+  now covers `lib/` and `tests/` too.
 
 ### Changed
 
@@ -119,9 +138,10 @@ All notable changes to this project are documented here. The format follows
 - New network hosts, all https-only with size-capped responses:
   `www.bing.com/hp/api/model` once a day for the picture's story and
   coordinates (hourly while the picture's entry is missing);
-  `api.open-meteo.com` and `geocoding-api.open-meteo.com` while
-  the scene is on; and only with a key stored and AI paintings a day not
-  Off, `api.anthropic.com`,
+  `api.open-meteo.com` and `geocoding-api.open-meteo.com` while the scene is
+  on; `geo.omarchy.org` at most every six hours with `sceneLocation=auto` and
+  no usable place set for Omarchy's weather; and
+  only with a key stored and AI paintings a day not Off, `api.anthropic.com`,
   `generativelanguage.googleapis.com` and `api.openai.com`. The README's
   Privacy section lists what goes where.
 - The manifest description mentions the living scene.
@@ -132,14 +152,52 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The script read its settings only from a widget in the bar's left, center
+  or right section. Omarchy 4 also has centerBegin, centerEnd and tray, and
+  `omarchy plugin add` puts this widget in centerEnd, beside the clock, by
+  default: there every setting changed in the panel was ignored by the
+  refreshes, and `bing-wallpaper set` changed nothing. Settings are now found
+  in every section (and in an entry written as the bare id).
+- `bing-wallpaper set` with the plugin disabled (no entry in `shell.json`)
+  changed nothing and still exited 0, and `set screensaver false` then drew
+  the plugin's art from the defaults over yours. It now says there is no entry
+  (or that `shell.json` cannot be read) and fails, and it waits for a refresh
+  already running instead of racing it.
 - Settings switched off in `shell.json` (`false`) were read back as their
-  defaults, so for example `applyTheme=false` and `notify=false` did nothing;
-  `bing-wallpaper status` and the archive had the same problem with false
-  values.
+  defaults, so `screensaver`, `applyTheme`, `notify`, `updateCheck` and the
+  other switches that default to on could not be turned off: the panel showed
+  them off while the script carried on. A `false` stored under 0.7.0 takes
+  effect with this release: a screensaver switched off then, for one, now
+  gets your own art back. `bing-wallpaper status` and the archive had the same
+  problem with false values. Reported by theadlee (#4).
+- A `shell.json` that could not be read (a hand edit that broke it, in any
+  widget's entry) made every refresh run on the defaults: Bing's theme went
+  over yours with `applyTheme` off, your lock screen design was handed back,
+  and so on. Refreshes now change nothing until it is fixed, and `apply`,
+  `next` and `lock-screen` say why.
+- The oldest picture of the week, picked in the panel, could be deleted from
+  the theme's backgrounds as soon as it went up, leaving the wallpaper pointing
+  at nothing: pictures were kept by this computer's clock, and Bing's en-US day
+  is behind it in Europe and Asia in the morning. Pictures now go by their
+  dates with a day's grace, and the picture in use and the wallpaper are never
+  removed.
+- With Aether missing or a theme that failed, the panel said the theme was up
+  to date after the next check that found no new picture.
+- With a long `retentionDays`, the backgrounds folder could reach its 400 MiB
+  cap, and then no new picture was downloaded again, even after a shorter
+  retention was set. The oldest pictures now make room.
+- A refresh cut off partway (a shell restart, say) left the panel saying
+  "Fetching today's image…" until the next picture.
+- `bing-wallpaper set` on a `shell.json` that is a link (a dotfiles checkout)
+  replaced the link with a copy only you could read; it now writes where the
+  link leads and keeps its permissions.
 - Numbers with a leading zero: `set lightStart 08` (or `09`) failed with an
   arithmetic error, and `set retentionDays 0400` was range-checked as octal
   256 but stored as 400, which the next run then ignored. Numbers are now
   read as decimal wherever they come from.
+- The panel reads theme colours as `Commons.Color`, as Omarchy's own panels
+  do: a bare `Color` can resolve to something else in a panel's scope, and drew
+  nothing in Omarchy's preview. Thanks to neuromante (#2).
 
 ### Security
 
@@ -378,3 +436,16 @@ All notable changes to this project are documented here. The format follows
 - Seven-day image retention with automatic pruning
 - Wallpaper-only mode for people who want to keep their own theme
 - `bin/bing-wallpaper` CLI: `fetch`, `status`, `settings`, `set`, `open`, `next`
+
+[0.8.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.5.4...v0.6.0
+[0.5.4]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/chrisandtre/omarchy-bing-wallpaper/releases/tag/v0.1.0

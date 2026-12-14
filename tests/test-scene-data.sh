@@ -385,6 +385,13 @@ for AWK in "${AWKS[@]}"; do
     TZ=America/Denver scene_resolve_location
     t_eq "$tag scene_resolve_location: a network place on another clock is not used, but named" \
       "timezone|Denver|Amsterdam" "$LOC_SOURCE|$LOC_NAME|$LOC_ELSEWHERE"
+    # An answer that names no time zone cannot be checked, so it is taken as
+    # being on this computer's clock.
+    reset_cache
+    printf '{"name":"Littleton","latitude":39.61,"longitude":-105.02,"country":"US"}' >"$T/geo.json"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: a network answer with no time zone is used" \
+      "network|Littleton|" "$LOC_SOURCE|$LOC_NAME|$LOC_ELSEWHERE"
     for bad in '{"name":"x","latitude":123,"longitude":4}' '{"name":"x","latitude":"52; id","longitude":4}' 'not json' '[]'; do
       reset_cache
       printf '%s' "$bad" >"$T/geo.json"
@@ -415,6 +422,20 @@ for AWK in "${AWKS[@]}"; do
     TZ=America/Denver scene_resolve_location
     t_eq "$tag scene_resolve_location: a pin with only a name is looked up" \
       "omarchy 39.64777 -104.98776 1" "$LOC_SOURCE $LOC_LAT $LOC_LON $(grep -c geocoding "$T/fetches")"
+    # A pinned name that is really coordinates is never sent to the geocoder,
+    # which would get them at full precision: read here, or not used at all.
+    reset_cache
+    printf '{"name":"39.739236, -104.990251"}' >"$OMARCHY_WEATHER_FILE"
+    TZ=America/Denver scene_resolve_location
+    t_eq "$tag scene_resolve_location: a pinned name of coordinates is read as them, not looked up" \
+      "omarchy|39.739236|-104.990251|0" "$LOC_SOURCE|$LOC_LAT|$LOC_LON|$(fetches)"
+    for name in '39.739236 -104.990251x' '85GCQ2XR+4H' '39.7392N 104.9903W?'; do
+      reset_cache
+      jq -n --arg n "$name" '{name: $n, latitude: null}' >"$OMARCHY_WEATHER_FILE"
+      TZ=America/Denver scene_resolve_location
+      t_eq "$tag scene_resolve_location: a pinned name like $name is never sent to the geocoder" \
+        0 "$(cat "$T/fetches" 2>/dev/null | grep -c geocoding)"
+    done
     for bad in '{"latitude":95,"longitude":0}' 'not json' '"Englewood"'; do
       reset_cache
       printf '%s' "$bad" >"$OMARCHY_WEATHER_FILE"

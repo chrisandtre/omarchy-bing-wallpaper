@@ -28,8 +28,10 @@ t_ok "Model.js loads" m 'typeof M.aiLimit === "function"'
 t_eq "aiLimit: '8', 8 and '08' are 8" "[8,8,8]" "$(m '[M.aiLimit("8"), M.aiLimit(8), M.aiLimit("08")]')"
 t_eq "aiLimit: 'off' and 'OFF' are 0, as is 0" "[0,0,0]" "$(m '[M.aiLimit("off"), M.aiLimit("OFF"), M.aiLimit(0)]')"
 t_eq "aiLimit: 48 is the most" "[48,48]" "$(m '[M.aiLimit(48), M.aiLimit("48")]')"
-t_eq "aiLimit: anything else is the default 8, not Off" "[8,8,8,8,8,8,8,8]" \
-  "$(m '[M.aiLimit("49"), M.aiLimit("abc"), M.aiLimit(-1), M.aiLimit(8.5), M.aiLimit("008"), M.aiLimit(true), M.aiLimit(null), M.aiLimit(" 8")]')"
+t_eq "aiLimit: a value it cannot read is Off, not the default" "[0,0,0,0,0,0,0,0,0,0,0,0]" \
+  "$(m '[M.aiLimit("49"), M.aiLimit("abc"), M.aiLimit(-1), M.aiLimit(8.5), M.aiLimit("008"), M.aiLimit(true), M.aiLimit(false), M.aiLimit(" 8"), M.aiLimit(NaN), M.aiLimit({}), M.aiLimit("8\n"), M.aiLimit("\u00008")]')"
+t_eq "aiLimit: missing or empty is the default 8" "[8,8,8]" \
+  "$(m '[M.aiLimit(null), M.aiLimit(undefined), M.aiLimit("")]')"
 t_eq "aiLimit: a JSON 4.0, -0 or 1e1 is the number it says, as load_settings reads it" "[4,0,10]" \
   "$(m '[M.aiLimit(JSON.parse("4.0")), M.aiLimit(JSON.parse("-0")), M.aiLimit(JSON.parse("1e1"))]')"
 t_eq "the default is the script's" "$(sed -n 's/^  \[aiDailyLimit\]="\([0-9]*\)"$/\1/p' "$ROOT/bin/bing-wallpaper")" "$(m 'M.AI_LIMIT_DEFAULT')"
@@ -108,5 +110,10 @@ t_eq "locationLine: a typed name that was found" "Englewood, FL (Englewood, Flor
 t_eq "locationLine: a typed name that was not" "Could not find “Nowhere”, so using New York" \
   "$(loc '"Nowhere"' '{place: "New York", placeSource: "timezone"}')"
 t_eq "locationLine: no scene yet" "Automatic" "$(m 'M.locationLine("auto", {}, "here")')"
+
+# The status line under the picture.
+t_eq "statusLine: up to date" "Theme and wallpaper up to date" "$(m 'M.statusLine({status: "ok", theme: "applied"})')"
+t_eq "statusLine: a theme owed by a cut-off refresh is not up to date" \
+  "Theme not applied yet; it goes on at the next refresh" "$(m 'M.statusLine({status: "ok", theme: "pending"})')"
 
 t_done

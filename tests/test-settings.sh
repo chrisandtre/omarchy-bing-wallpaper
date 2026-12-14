@@ -66,8 +66,9 @@ reject aiClaudeModel "claude-opus-5-5; rm -rf ~"; reject aiClaudeModel "claude-$
 for n in 0 4 8 12 24 48 08 09; do accept aiDailyLimit "$n"; done
 for n in 49 -1 12a "" 1e3 100 008 " 8" Off off; do reject aiDailyLimit "$n"; done
 
-# sceneLocation: auto, "lat,lon", or a place name for the geocoder.
+# sceneLocation: auto, timezone, "lat,lon", or a place name for the geocoder.
 accept sceneLocation auto
+accept sceneLocation timezone
 accept sceneLocation "39.74,-104.99"
 accept sceneLocation "39.74, -104.99"
 accept sceneLocation "-33.87,151.21"
@@ -82,6 +83,11 @@ accept sceneLocation "$(printf 'x%.0s' {1..80})"
 reject sceneLocation ""
 reject sceneLocation "$(printf 'x%.0s' {1..81})"
 reject sceneLocation 'Denver"'
+# Coordinates pasted with a tab or a line break are refused, not stored and
+# then read back as no value.
+reject sceneLocation $'39.74,\t-104.99'
+reject sceneLocation $'39.74,\n-104.99'
+reject sceneLocation $'39.74,\r-104.99'
 # ... but seconds as a map writes them, with a double quote, are kept as ''.
 input=$(sed -n '/^setting_input() {/,/^}/p' "$SCRIPT")
 [[ -n $input ]] || { echo "Bail out! setting_input not found in $SCRIPT"; exit 1; }
@@ -132,7 +138,7 @@ accept screensaverStyle depth; reject screensaverStyle sepia
 # `set` writes each value with its default's JSON type: numbers stay numbers
 # and switches booleans, but free text is a string whatever it looks like, so
 # a postcode keeps its leading zeros.
-setter=$(sed -n '/^set_setting() {/,/^}/p' "$SCRIPT")
+setter=$(sed -n '/^setting_entries_jq() {/,/^}/p; /^set_setting_check() {/,/^}/p; /^set_setting() {/,/^}/p' "$SCRIPT")
 [[ -n $setter ]] || { echo "Bail out! set_setting not found in $SCRIPT"; exit 1; }
 eval "$setter"
 # As the real fail() does: stop the command. t_ok runs each `set` in a
@@ -162,10 +168,37 @@ SETS
 t_not "set refuses an invalid value" set_setting retentionDays 0
 t_eq "set: ... and leaves the stored one alone" 30 "$(stored retentionDays)"
 t_not "set refuses 0400 days (400, not octal 256)" set_setting retentionDays 0400
+# With no entry for the plugin (it was disabled), set says so rather than
+# succeed at changing nothing; one in plugins[] (headless) counts.
+cp "$SHELL_JSON" "$T_TMP/with-entry.json"
+printf '{"bar":{"layout":{"right":[{"id":"some.other.plugin"}]}}}\n' >"$SHELL_JSON"
+t_not "set refuses when shell.json has no entry for the plugin" set_setting scene false
+printf '{"plugins":[{"id":"%s"}]}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+t_ok "set takes an entry in plugins[]" set_setting scene false
+t_eq "... and stores it there" false "$(jq -c --arg id "$PLUGIN_ID" '.plugins[] | select(.id == $id) | .scene' "$SHELL_JSON")"
+# Omarchy 4's bar has six sections, and `omarchy plugin add` puts a manifest's
+# "center" widget in centerEnd, beside the clock.
+for section in centerEnd centerBegin tray left; do
+  printf '{"bar":{"layout":{"center":[{"id":"clock"}],"%s":[{"id":"%s"}]}}}\n' "$section" "$PLUGIN_ID" >"$SHELL_JSON"
+  t_ok "set finds the entry in $section" set_setting scene false
+  t_eq "... stores it there, and adds no other section" "false|[\"center\",\"$section\"]" \
+    "$(jq -c --arg id "$PLUGIN_ID" --arg s "$section" '(.bar.layout[$s][] | select(.id == $id) | .scene), (.bar.layout | keys_unsorted)' "$SHELL_JSON" | paste -sd'|')"
+done
+# An entry written as the bare id (Omarchy reads it as {id}) becomes an object
+# holding the setting.
+printf '{"bar":{"layout":{"centerEnd":["clock","%s"]}}}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+t_ok "set takes an entry written as the bare id" set_setting scene false
+t_eq "... and turns it into an object holding the setting" '["clock",{"id":"'"$PLUGIN_ID"'","scene":false}]' \
+  "$(jq -c '.bar.layout.centerEnd' "$SHELL_JSON")"
+# A shell.json that cannot be read is said to be that, not a missing entry.
+printf '{"bar":{"layout":{"right":[{"id":"%s","scene":true,}]}}}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+t_match "set says a shell.json it cannot read is that, not a disabled plugin" "cannot be read as JSON" \
+  "$( (set_setting scene false) 2>&1)"
+mv "$T_TMP/with-entry.json" "$SHELL_JSON"
 
 # Reading settings back: a number reaches the code that does arithmetic on it
 # as plain decimal, from shell.json or from the environment.
-for fn in setting_entry load_settings; do
+for fn in setting_entries_jq setting_entry load_settings; do
   eval "$(sed -n "/^$fn() {/,/^}/p" "$SCRIPT")"
 done
 set_setting sceneLocation 02134
@@ -177,14 +210,81 @@ t_eq "load_settings: the stored text setting keeps its zeros" 02134 "${SETTINGS[
 t_eq "load_settings: AI paintings a day off from the environment reads as 0" 0 "${SETTINGS[aiDailyLimit]}"
 jq '.bar.layout.right[0].aiDailyLimit = "abc"' "$SHELL_JSON" >"$T_TMP/s.json" && mv "$T_TMP/s.json" "$SHELL_JSON"
 load_settings
-t_eq "load_settings: a hand-edited abc reads as the default 8, not Off" 8 "${SETTINGS[aiDailyLimit]}"
+t_eq "load_settings: a hand-edited abc turns the AI off, not on at the default 8" 0 "${SETTINGS[aiDailyLimit]}"
 # A JSON number is read as the panel reads it (Model.aiLimit): the same value
-# however it was written, a fraction refused in both.
-for pair in 4.0:4 -0:0 1e1:10 4.5:8 12:12; do
+# however it was written, a fraction refused in both. A value it cannot read
+# turns the AI off; only a missing (null) or empty one is the default.
+for pair in 4.0:4 -0:0 1e1:10 4.5:0 -1:0 49:0 false:0 true:0 null:8 \"\":8 \"none\":0 \"8\\n\":0 \"\\u00008\":0 \"4\\u00008\":0 12:12; do
   jq --argjson v "${pair%%:*}" '.bar.layout.right[0].aiDailyLimit = $v' "$SHELL_JSON" >"$T_TMP/s.json" &&
     mv "$T_TMP/s.json" "$SHELL_JSON"
   load_settings
-  t_eq "load_settings: a stored number ${pair%%:*} reads as ${pair#*:}" "${pair#*:}" "${SETTINGS[aiDailyLimit]}"
+  t_eq "load_settings: a stored ${pair%%:*} reads as ${pair#*:}" "${pair#*:}" "${SETTINGS[aiDailyLimit]}"
 done
+
+# A shell.json that cannot be read (a hand edit with a trailing comma, a write
+# caught halfway) turns the AI off; every other setting is its default. With
+# no shell.json at all, the AI is the default too.
+cp "$SHELL_JSON" "$T_TMP/good.json"
+printf '{"bar":{"layout":{"right":[{"id":"%s","aiDailyLimit":12,"scene":false,}]}}}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+load_settings
+t_eq "load_settings: a shell.json that cannot be read turns the AI off, the rest default" "0|true" \
+  "${SETTINGS[aiDailyLimit]}|${SETTINGS[scene]}"
+t_eq "... and marks the run, so that nothing acts on those defaults" 1 "$SETTINGS_UNREADABLE"
+: >"$SHELL_JSON"
+load_settings
+t_eq "load_settings: an empty shell.json turns the AI off too" 0 "${SETTINGS[aiDailyLimit]}"
+rm -f -- "$SHELL_JSON"
+load_settings
+t_eq "load_settings: with no shell.json the AI is the default" "${DEFAULTS[aiDailyLimit]}" "${SETTINGS[aiDailyLimit]}"
+# The panel's settings are read from whichever bar section holds the widget.
+for section in centerEnd centerBegin tray; do
+  printf '{"bar":{"layout":{"%s":["clock",{"id":"%s","aiDailyLimit":0,"scene":false}]}}}\n' "$section" "$PLUGIN_ID" >"$SHELL_JSON"
+  load_settings
+  t_eq "load_settings: an entry in $section is read" "0|false" "${SETTINGS[aiDailyLimit]}|${SETTINGS[scene]}"
+done
+printf '{"bar":{"layout":{"centerEnd":["%s"]}}}\n' "$PLUGIN_ID" >"$SHELL_JSON"
+load_settings
+t_eq "load_settings: an entry written as the bare id has every default" \
+  "${DEFAULTS[aiDailyLimit]}|${DEFAULTS[scene]}" "${SETTINGS[aiDailyLimit]}|${SETTINGS[scene]}"
+mv "$T_TMP/good.json" "$SHELL_JSON"
+# Text with a control character is no value for any setting, not one the
+# shell's $(...) trimmed: "true\n" is not true.
+jq '.bar.layout.right[0].scene = "false\n"' "$SHELL_JSON" >"$T_TMP/s.json" && mv "$T_TMP/s.json" "$SHELL_JSON"
+load_settings
+t_eq "load_settings: scene \"false\\n\" is no value, so the default" "${DEFAULTS[scene]}" "${SETTINGS[scene]}"
+t_eq "load_settings: a shell.json that can be read does not mark the run" 0 "$SETTINGS_UNREADABLE"
+
+# The entry read is the one the panel shows and `set` writes: a bare id in the
+# bar comes before an entry with settings in plugins[], and setting something
+# else changes nothing more.
+cp "$SHELL_JSON" "$T_TMP/good.json"
+printf '{"bar":{"layout":{"centerEnd":["clock","%s"]}},"plugins":[{"id":"%s","aiDailyLimit":0,"scene":false}]}\n' \
+  "$PLUGIN_ID" "$PLUGIN_ID" >"$SHELL_JSON"
+load_settings
+before="${SETTINGS[aiDailyLimit]}|${SETTINGS[scene]}"
+(set_setting market en-GB)
+load_settings
+t_eq "load_settings: a bare id in the bar is read before plugins[], and set changes nothing else" \
+  "${DEFAULTS[aiDailyLimit]}|${DEFAULTS[scene]} ${DEFAULTS[aiDailyLimit]}|${DEFAULTS[scene]}|en-GB" \
+  "$before ${SETTINGS[aiDailyLimit]}|${SETTINGS[scene]}|${SETTINGS[market]}"
+# A shell.json that is a link (a dotfiles checkout) is written where it leads;
+# the link and the file's permissions stay.
+mkdir -p "$T_TMP/dot"
+printf '{"bar":{"layout":{"centerEnd":[{"id":"%s"}]}}}\n' "$PLUGIN_ID" >"$T_TMP/dot/shell.json"
+chmod 644 "$T_TMP/dot/shell.json"
+rm -f -- "$SHELL_JSON"
+ln -s "$T_TMP/dot/shell.json" "$SHELL_JSON"
+t_ok "set writes a shell.json that is a link" set_setting units metric
+t_eq "... where it leads, keeping the link and the permissions" 'link|644|"metric"' \
+  "$([[ -L $SHELL_JSON ]] && echo link || echo file)|$(stat -c %a "$T_TMP/dot/shell.json")|$(jq -c '.bar.layout.centerEnd[0].units' "$T_TMP/dot/shell.json")"
+# A link that leads nowhere (the dotfiles folder moved) is a shell.json that
+# cannot be read, not a missing one: the AI is off and the run is marked.
+rm -f -- "$SHELL_JSON"
+ln -s "$T_TMP/moved/shell.json" "$SHELL_JSON"
+load_settings
+t_eq "load_settings: a link to nowhere reads as a shell.json it cannot read" "0|1" \
+  "${SETTINGS[aiDailyLimit]}|$SETTINGS_UNREADABLE"
+rm -f -- "$SHELL_JSON"
+mv "$T_TMP/good.json" "$SHELL_JSON"
 
 t_done

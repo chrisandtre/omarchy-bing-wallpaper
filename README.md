@@ -58,7 +58,13 @@ window rather than a wallpaper — worth a spare monitor.
   while it is morning where you are, with Kyoto's weather.
 - **Where "here" is.** Out of the box (`sceneLocation=auto`), the place set
   for Omarchy's own weather (`omarchy-weather-location --set`, or the weather
-  panel), read from Omarchy's settings with no network request. With none set,
+  panel), read from Omarchy's settings with no network request. If Omarchy kept
+  only that place's name, the name is looked up once with Open-Meteo's
+  geocoder, as a name you set would be (never one that looks like
+  coordinates). That place is followed as you set it, even on another clock
+  than your computer's. With none set, or none it can use (a name the geocoder
+  does not know or cannot be asked about, or text like coordinates that cannot
+  be read),
   the place your network's address is in, from `geo.omarchy.org`, the lookup
   Omarchy's weather panel itself uses, asked at most every six hours. A VPN can
   move that: a place on another clock than your computer's is taken to be the
@@ -115,10 +121,12 @@ Two engines paint the frames:
 Frames change on the hour (the service checks every minute, so a laptop waking
 from suspend catches up straight away; in the few time zones whose offset is
 not whole hours, such as India's, the turn comes at :30 or :45). `bing-wallpaper day` renders today hour
-by hour into a contact sheet if you want to see the whole day at once.
+by hour into a contact sheet if you want to see the whole day at once (with
+the scene on; off, it renders nothing and looks nothing up).
 `bing-wallpaper set scene false` puts the original picture back, as does
 switching off **Living scene** in the panel; the first time the scene changes
-your wallpaper, a notification says so and names the switch. The scene
+your wallpaper, a notification says so and names the switch (unless
+notifications are off, `notify=false`). The scene
 only ever replaces its own frames and today's picture: pick another wallpaper,
 or go back to an earlier Bing picture with `omarchy theme bg next`, and it
 leaves your choice alone until the next picture arrives. The theme
@@ -192,9 +200,11 @@ different mornings:
 Network access is limited to `https://www.bing.com`, plus one request a day to
 `https://api.github.com` for this repository's latest release number (see
 [Updating](#updating); `updateCheck=false` turns it off). With the living scene
-on (the default), weather comes from `api.open-meteo.com`, a place name you
-set is looked up once at `geocoding-api.open-meteo.com`, and with
-`sceneLocation=auto` and no place set for Omarchy's weather, `geo.omarchy.org`
+on (the default), weather comes from `api.open-meteo.com`; a place name you
+set, one Omarchy's weather keeps without coordinates, or the place in a
+picture's title when Bing gives none is looked up once at
+`geocoding-api.open-meteo.com`; and with `sceneLocation=auto` and no usable
+place set for Omarchy's weather (see [Privacy](#privacy)), `geo.omarchy.org`
 is asked where your network is, at most every six hours. Only if you store an
 API key does the plugin talk to `api.anthropic.com`, `generativelanguage.googleapis.com`
 or `api.openai.com` (see [AI (optional)](#ai-optional) and [Privacy](#privacy)).
@@ -240,27 +250,44 @@ and a settings panel to steer it all.
 omarchy plugin add https://github.com/chrisandtre/omarchy-bing-wallpaper.git --enable
 ```
 
-You will be asked which bar section to place the widget in (center by default).
+You will be asked which bar section to place the widget in (beside the clock,
+`centerEnd`, by default).
 Enabling the widget also starts the background service. About eight seconds
 later the first picture is fetched, the **Bing** theme is created under
 `~/.config/omarchy/themes/bing`, and your desktop switches to it.
 
+This README, the panel's hints and the plugin's notices call its script
+`bing-wallpaper`. It is not put on your `PATH`; to type it by that name, add
+this alias to your shell's startup file (`~/.bashrc` for Omarchy's bash):
+
+```bash
+alias bing-wallpaper=~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper/bin/bing-wallpaper
+```
+
 Move the widget later with `omarchy bar move io.github.chrisandtre.bing-wallpaper --section right`, and
-disable or remove it from `Omarchy Menu > Setup > Plugins`.
+disable or remove it from `Omarchy Menu > Setup > Plugins`. Before you do,
+hand back what it borrowed, as the plugin cannot once it is off: the original
+picture instead of this hour's frame, your own screensaver art and your
+previous lock design.
+
+```bash
+cd ~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper && bin/bing-wallpaper set scene false && bin/bing-wallpaper set screensaver false && bin/bing-wallpaper set lockScreen false
+```
 
 ## Updating
 
 Omarchy plugins never update on their own; an installed plugin is a git
-checkout that moves only when you ask:
+checkout that moves only when you ask. The first command shows the diff,
+asks, and fast-forwards; the second reloads the shell with the new code:
 
 ```bash
-omarchy plugin update io.github.chrisandtre.bing-wallpaper   # shows the diff, asks, fast-forwards
+omarchy plugin update io.github.chrisandtre.bing-wallpaper
 omarchy restart shell
 ```
 
 So you do not have to remember to look, the plugin checks GitHub once a day for
 a newer release and, when there is one, says so in the panel and with a single
-notification. It only reads the version number and never downloads or installs
+notification (unless `notify` is off). It only reads the version number and never downloads or installs
 anything; the update is still yours to review and run. Turn the check off with
 **Tell me about updates** in the panel or `bing-wallpaper set updateCheck false`.
 
@@ -293,7 +320,9 @@ style, the re-theme switch, the living scene's switch, and how many AI
 paintings a day it may use. They are stored
 inline on the widget's entry in `~/.config/omarchy/shell.json`, the same way
 every Omarchy bar widget stores its options, so nothing else on your system is
-modified.
+modified. While `shell.json` cannot be read (a hand edit that broke it), the
+plugin changes nothing on your desktop and sends nothing to an AI service; it
+carries on once the file is fixed.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -304,7 +333,7 @@ modified.
 | `extractMode` | `normal` | Aether extraction mode: `normal`, `colorful`, `muted`, `pastel`, `bright`, `material`, `analogous`, `monochromatic`, `high-contrast` |
 | `applyTheme` | `true` | `false` keeps your current theme and only sets the wallpaper |
 | `retentionDays` | `7` | How many days of pictures to keep and show in the panel (Bing serves at most 8) |
-| `notify` | `true` | Desktop notification when a new picture lands |
+| `notify` | `true` | Desktop notifications: a new picture, the living scene's one-time notice, and a new release (the panel still shows that) |
 | `resolution` | `UHD` | Preferred download size; falls back to `1920x1200`, then `1920x1080` |
 | `screensaver` | `true` | Draw today's picture as the Omarchy screensaver art |
 | `screensaverSize` | `120x29` | Art size in terminal cells: `80x20`, `120x29`, `160x39`, `200x48` (the caption comes out of this budget) |
@@ -315,7 +344,7 @@ modified.
 | `lockScreen` | `false` | Add the "Bing" design to Lock Screen Explorer and switch to it (see [Lock screen](#lock-screen)) |
 | `scene` | `true` | The [living scene](#living-scene): relight the wallpaper every hour for the sun and the weather. `false` puts the original picture back |
 | `sceneClock` | `here` | Whose time and weather: `here` (yours) or `scene` (the picture's own place) |
-| `sceneLocation` | `auto` | Where "here" is: `auto` (the place set for Omarchy's weather; else where your network is, from `geo.omarchy.org`, unless that keeps another clock, as a VPN's may; else your time zone's principal city), `timezone` (that city only, nothing looked up), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
+| `sceneLocation` | `auto` | Where "here" is: `auto` (the place set for Omarchy's weather, followed even on another clock; else where your network is, from `geo.omarchy.org`, unless that keeps another clock, as a VPN's may; else your time zone's principal city), `timezone` (that city only, nothing looked up), `lat,lon` such as `39.74,-104.99` (or `39.74°N 104.99°W`, `lat 39.74 lon -104.99`, or degrees, minutes and seconds), or a place name or postcode such as `Lisbon`, `Englewood, NJ` or `10115` (looked up once with Open-Meteo; a name it does not know is tried again a day later). Up to 80 characters, with no `$`, backticks, backslashes or control characters; a double quote (a map's seconds mark) is kept as `''`. Set it from the terminal; the panel shows it |
 | `sceneLayer` | `true` | The living layer over the wallpaper: motion, weather effects and caption |
 | `sceneMotion` | `true` | The layer shows the picture itself with a slow drift and long crossfades (opaque). `false`: a transparent overlay of weather and caption only |
 | `sceneCaption` | `true` | A small caption on the layer: the hour's line, place, local time, weather |
@@ -351,13 +380,16 @@ follow the bible and get checked. An Anthropic key alone gives the captions and
 keeps the local engine.
 
 Keys are read from standard input, never from the command line, so they stay
-out of your shell history and out of `ps`:
+out of your shell history and out of `ps`. Run `ai-key` with a provider, paste
+the key and press Enter (it is not echoed), or pipe it in from a password
+manager; `ai-key status` shows which keys are stored, today's AI use and its
+cost, and `--remove` deletes one:
 
 ```bash
-bing-wallpaper ai-key gemini                         # paste the key, press Enter (not echoed)
+bing-wallpaper ai-key gemini
 bing-wallpaper ai-key anthropic
-pass show api/openai | bing-wallpaper ai-key openai  # or straight from a password manager
-bing-wallpaper ai-key status                         # which keys are stored, today's AI use and its cost
+pass show api/openai | bing-wallpaper ai-key openai
+bing-wallpaper ai-key status
 bing-wallpaper ai-key gemini --remove
 ```
 
@@ -443,11 +475,15 @@ What the living scene sends, and to whom:
 - **Open-Meteo geocoding** (`geocoding-api.open-meteo.com`): the place name you
   set in `sceneLocation`, once; the answer is cached (a name it does not know
   is asked about again a day later, not every hour). Coordinates are never
-  sent here. With `sceneLocation=auto` no name is looked up here. (A
-  picture Bing gives no coordinates for may have the place in its title looked
-  up the same way.)
+  sent here. With `sceneLocation=auto`, only the place set for Omarchy's
+  weather is, and only when Omarchy kept its name without coordinates (a name
+  that looks like coordinates is read on your computer, or not used, and never
+  sent). A picture Bing gives
+  no coordinates for may have the place in its title looked up the same way.
 - **Omarchy's location lookup** (`geo.omarchy.org`): only with
-  `sceneLocation=auto` and no place set for Omarchy's weather, a request with
+  `sceneLocation=auto` and no usable place set for Omarchy's weather (none
+  set, or only a name that the geocoder does not know or cannot be asked
+  about, or that looks like coordinates but cannot be read), a request with
   nothing in it but your network address, which is how it answers with the
   city that address is in; at most every six hours (after a failure, not again
   for an hour). It is the lookup Omarchy's weather panel makes anyway. Set
@@ -470,7 +506,7 @@ What the living scene sends, and to whom:
   key is covered by that provider's terms.
 - **Nothing else.** Frames, keyframes, the bible and the caches stay in
   `~/.local/state/bing-wallpaper/scene/`; another picture's folder is deleted
-  two days after it stops being today's.
+  two days after it stops being today's, with the scene on or off.
 
 ## Lock screen
 
@@ -606,7 +642,7 @@ Service.qml ── every 15 min, and when the hour turns ──▶ bin/bing-wall
                                       ├─ Bing HPImageArchive API: the last 8 days (title, credit, story link)
                                       ├─ download today's JPEG ─▶ ~/.config/omarchy/themes/bing/backgrounds/
                                       ├─ aether --generate --no-apply ─▶ colors.toml (normalized for Omarchy)
-                                      ├─ omarchy theme set bing ; omarchy theme bg set <today>
+                                      ├─ omarchy theme set bing ; omarchy theme bg set <today>   (scene off, or no ImageMagick)
                                       ├─ ~/.local/state/bing-wallpaper/state.json
                                       │
                                       ├─ the living scene, this hour:
@@ -614,7 +650,8 @@ Service.qml ── every 15 min, and when the hour turns ──▶ bin/bing-wall
                                       │  ├─ the sun (lib/sun.awk) and the weather (Open-Meteo, about hourly)
                                       │  ├─ this hour's frame: a painted keyframe graded to the hour, else a local relight
                                       │  ├─ omarchy theme bg set <picture>-live-HH-NNNNN.jpg
-                                      │  └─ ~/.local/state/bing-wallpaper/scene.json
+                                      │  ├─ ~/.local/state/bing-wallpaper/scene.json
+                                      │  └─ omarchy theme set bing, once a new picture's first frame is up
                                       │
                                       └─ then, for the week behind it:
                                          ├─ download anything missing
@@ -638,8 +675,8 @@ per hour (again only if the weather moves it), and the wallpaper is only set
 again when the frame on screen is not this hour's.
 
 The archive is filled in after today's picture is on screen, so a first run
-themes the desktop within a couple of seconds and the rest of the week arrives
-behind it. Each archived picture's palette is extracted once per palette mode
+themes the desktop as soon as today's picture (with the living scene, its first
+frame) is ready, and the rest of the week arrives behind it. Each archived picture's palette is extracted once per palette mode
 and style (about 50 ms each) and cached in `archive.json`; changing **Palette
 mode** or **Palette style** recomputes all of them so the previews always show
 what you would actually get.
@@ -656,8 +693,10 @@ For people who like to know before they install:
   `x.y.z`; off with `updateCheck=false`). With the living scene on:
   `api.open-meteo.com` for the forecast (coordinates rounded to two decimals,
   about once an hour), `geocoding-api.open-meteo.com` once for a place name
-  you set, and `geo.omarchy.org` at most every six hours with
-  `sceneLocation=auto` and no place set for Omarchy's weather. Only with an API key stored and AI paintings a day not Off:
+  you set (or Omarchy's weather keeps without coordinates, or a picture's
+  title names), and `geo.omarchy.org` at most every six hours with
+  `sceneLocation=auto` and no usable place set for Omarchy's weather. Only with an
+  API key stored and AI paintings a day not Off:
   `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.openai.com`.
   Every request is
   https-only and every response size-capped (see [Privacy](#privacy) for what
@@ -699,6 +738,10 @@ For people who like to know before they install:
 
 ## CLI
 
+As everywhere in this README, the commands call the script `bing-wallpaper`,
+which works with the alias under [Install](#install); its full path is
+`~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper/bin/bing-wallpaper`.
+
 ```
 bing-wallpaper fetch [--force] [--day N] [--date YYYY-MM-DD] [--market MKT] [--mode dark|light|auto]
                              # --day N applies the picture from N days ago (0-7);
@@ -712,7 +755,7 @@ bing-wallpaper set KEY VALUE # update a setting in shell.json
 bing-wallpaper open [WHEN]   # open the story behind today's (or an archived) picture
 bing-wallpaper backgrounds   # open the generated backgrounds folder
 bing-wallpaper next          # when the next check is due
-bing-wallpaper install-deps  # install ImageMagick for the screensaver
+bing-wallpaper install-deps  # install ImageMagick for the living scene and the screensaver
 bing-wallpaper lock-screen   # re-apply the lock screen setting (installs and selects the design)
 bing-wallpaper check-update  # ask GitHub now whether a newer release is out
 bing-wallpaper parallax      # drift the screensaver between effects (the service runs this)
@@ -722,7 +765,8 @@ bing-wallpaper scene [--ahead] [--at EPOCH]
                              # service runs it); --at shows another moment instead of now
 bing-wallpaper day [--sky clear|cloudy|overcast|fog|rain|snow|storm] [FILE]
                              # render today hour by hour into a contact sheet and print its
-                             # path (default ~/.local/state/bing-wallpaper/scene/today.jpg)
+                             # path (default ~/.local/state/bing-wallpaper/scene/today.jpg);
+                             # needs the living scene on
 bing-wallpaper ai-key anthropic|gemini|openai [--remove]
                              # store (or remove) an API key, read from stdin
 bing-wallpaper ai-key status # which API keys are stored, today's AI use and its estimated cost
@@ -731,16 +775,31 @@ bing-wallpaper ai-key status # which API keys are stored, today's AI use and its
 Every setting can be overridden per invocation with `BING_WALLPAPER_<KEY>`,
 for example `BING_WALLPAPER_MARKET=ja-JP bing-wallpaper fetch --force`. These
 apply to a hand-run command; the service starts the script with a fixed
-environment of its own (see *Execution* below), so a scheduled refresh always
+environment of its own (see *Execution* above), so a scheduled refresh always
 uses the settings in `shell.json`.
 
 ## Uninstall
 
+First, while the plugin is still installed and enabled, hand back the
+original picture, your screensaver art (its only backup is in the state folder
+removed below) and your previous lock design:
+
 ```bash
-omarchy plugin remove io.github.chrisandtre.bing-wallpaper       # removes the widget and stops the service
-omarchy theme set tokyo-night           # or any theme you like
-rm -rf ~/.config/omarchy/themes/bing ~/.local/state/bing-wallpaper
-rm -rf ~/.config/bing-wallpaper         # your API keys, if you stored any
+cd ~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper && bin/bing-wallpaper set scene false && bin/bing-wallpaper set screensaver false && bin/bing-wallpaper set lockScreen false && echo handed back
+```
+
+If it says `shell.json` has no entry for the plugin, it is disabled: enable it
+again (`omarchy plugin enable io.github.chrisandtre.bing-wallpaper`), wait until
+the panel shows today's picture (its first refresh, under a minute), and run
+the line once more. Once it prints `handed back`, remove the plugin (which
+removes the widget and stops the service), switch to any other theme, and
+delete what it made, your API keys included:
+
+```bash
+cd
+omarchy plugin remove io.github.chrisandtre.bing-wallpaper
+omarchy theme set tokyo-night
+rm -rf ~/.config/omarchy/themes/bing ~/.local/state/bing-wallpaper ~/.config/bing-wallpaper
 ```
 
 ## Development
@@ -758,8 +817,22 @@ Edits made through the symlink do not hot-reload; run
 `omarchy-shell shell rescanPlugins` after changing QML, and
 `omarchy restart shell` after changing `Model.js` (the QML engine caches
 JavaScript libraries). Validate before pushing with
-`omarchy plugin validate ~/Work/omarchy-bing-wallpaper`; CI runs the same
-manifest checks plus ShellCheck.
+`omarchy plugin validate ~/Work/omarchy-bing-wallpaper`. CI runs the same
+manifest checks, `bash -n` and ShellCheck on the scripts, a parse of the awk
+files in `lib/` under both `gawk` and `mawk`, a check that `manifest.json`'s
+version has its heading in `CHANGELOG.md`, and `tests/run.sh` (which runs the
+sun, the picture analysis and the location parser under every awk installed).
+
+The heat haze is a fragment shader, `scene/shaders/heathaze.frag`; the shell
+loads the compiled `heathaze.frag.qsb` beside it. After changing the `.frag`,
+rebuild that with Qt's shader compiler, which the `qt6-shadertools` package
+installs outside your PATH, and commit both:
+
+```bash
+cd scene/shaders && /usr/lib/qt6/bin/qsb --qt6 -o heathaze.frag.qsb heathaze.frag
+```
+
+`tests/omarchy-check.sh` fails when the two have drifted apart.
 
 After every `omarchy update`, and before a release, run
 `tests/omarchy-check.sh` on an Omarchy machine. It checks the plugin against
@@ -771,12 +844,13 @@ widget with no QML problems; that the running shell has logged no errors from
 the plugin since it started; then ShellCheck (when installed) and the tests
 (`--quick` leaves those out). CI cannot run it: it needs a real desktop.
 
-The scripts have tests that need no network and no keys:
+The scripts have tests that need no network and no keys: all of them, some
+of them by name, or all with only failures and the summary shown:
 
 ```bash
-tests/run.sh                 # everything
-tests/run.sh sun scene-data  # some of it
-tests/run.sh -q              # only failures and the summary
+tests/run.sh
+tests/run.sh sun scene-data
+tests/run.sh -q
 ```
 
 They cover the sun against reference ephemerides, weather codes, geocoding and
@@ -786,9 +860,9 @@ panel's logic in `Model.js` (with `node`; skipped without it), and this
 README against the code. A check marked `# TODO` is a known cosmetic bug,
 reported but not failing the run; anything this README promises, privacy above
 all, fails it. They want `bash`, `jq`, ImageMagick as `magick` (a one-line
-script that runs `convert` will do for ImageMagick 6), and run under every awk
-installed (`gawk`, `mawk`; the sun also under BusyBox's awk when it is built
-with maths).
+script that runs `convert` will do for ImageMagick 6), and run the sun, the
+picture analysis and the location parser under every awk installed (`gawk`,
+`mawk`; the sun also under BusyBox's awk when it is built with maths).
 
 ## Contributing
 

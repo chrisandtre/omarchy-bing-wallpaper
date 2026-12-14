@@ -320,15 +320,18 @@ scene_set_background() {
   printf '%s' "$live"
 }
 
-# Hand the desktop back to the original picture (scene turned off).
+# Hand the desktop back to the original picture (scene turned off). A frame
+# still on screen (the original is gone, or would not go up) stays until the
+# desktop has something else to show.
 scene_restore_background() {
   local old cur
   cur=$(scene_current_background)
-  if [[ $cur == *$SCENE_LIVE_GLOB && $cur == "$(readlink -f -- "$BACKGROUNDS_DIR")"/* && -s $PIC_IMAGE ]]; then
-    omarchy-theme-bg-set "$PIC_IMAGE" >/dev/null 2>&1 || true
+  if [[ $cur == *$SCENE_LIVE_GLOB && $cur == "$(readlink -f -- "$BACKGROUNDS_DIR")"/* && -s $PIC_IMAGE ]] &&
+     omarchy-theme-bg-set "$PIC_IMAGE" >/dev/null 2>&1; then
+    cur=""
   fi
   for old in "$BACKGROUNDS_DIR"/*$SCENE_LIVE_GLOB; do
-    [[ -f $old ]] && rm -f -- "$old"
+    [[ -f $old && $(readlink -f -- "$old") != "$cur" ]] && rm -f -- "$old"
   done
   write_state sceneImage=""
 }
@@ -475,13 +478,17 @@ scene_ai_model() {
 # as it is now, then one per later part of the day with the sky the forecast
 # gives most often in it -- a forecast that wavers between "clear" and
 # "cloudy" must not cost three paintings of the same night. Nothing past the
-# next Bing picture's arrival: those hours will show a different picture.
+# next Bing picture's arrival: those hours will show a different picture. When
+# that arrival is overdue (Bing is late, or could not be asked), the next
+# picture may land any minute, so only this hour is planned.
 scene_plan() {
   local now="$1" t step=1800 end next first="" anchors=" " a c pair line
   local -A count=() order=()
   end=$(( now + 18 * 3600 ))
   next=$(state_get nextImage)
-  [[ $next =~ ^[0-9]+$ ]] && (( next > now && next < end )) && end=$next
+  if [[ $next =~ ^[0-9]+$ ]]; then
+    if (( next <= now )); then end=$now; elif (( next < end )); then end=$next; fi
+  fi
   for (( t = now; t <= end; t += step )); do
     scene_compute "$t" || continue
     pair="$SC_ANCHOR-$SC_CLASS"
@@ -571,7 +578,8 @@ scene_make_keyframe() {
         continue
       fi
     fi
-    "$MV" -f "$key.new.jpg" "$key"
+    # Gone from under us (nothing else should touch it): not made.
+    "$MV" -f "$key.new.jpg" "$key" || break
     scene_ai_note lastError ""
     rm -f "$prompt"
     return 0
@@ -854,7 +862,11 @@ scene_prune() {
       rm -f -- "$f" "$f.sig" "$PIC_DIR/thumbs/${f##*/}"
     done
   fi
-  rm -f -- "$PIC_DIR"/*.part.jpg "$PIC_DIR"/key-*.new.jpg 2>/dev/null
+  # Scratch a killed render or AI pass left behind. Only stale scratch: the
+  # AI pass (up to ten minutes) may be holding a painting for the critic.
+  [[ -d $PIC_DIR ]] && find "$PIC_DIR" -maxdepth 1 -type f \( -name '*.part.jpg' -o -name 'key-*.new.jpg' \) \
+    -mmin +15 -delete 2>/dev/null
+  return 0
 }
 
 # ------------------------------------------------------------------- sync
@@ -873,12 +885,21 @@ scene_sync() {
     esac
     shift
   done
+  # A shell.json that cannot be read gives no settings to act on (see main
+  # in bin/bing-wallpaper): the scene stays as it is, whatever asks.
+  (( ${SETTINGS_UNREADABLE:-0} )) && return 0
   if ! scene_enabled; then
-    if [[ -s $SCENE_FILE ]] && "$JQ" -e '.enabled == true' "$SCENE_FILE" >/dev/null 2>&1; then
+    # The picture goes back whenever a frame of ours may still be up: one
+    # written while the scene ran, whatever scene.json has said since (it is
+    # marked disabled for other reasons too, with the frame left showing).
+    if { [[ -s $SCENE_FILE ]] && "$JQ" -e '.enabled == true' "$SCENE_FILE" >/dev/null 2>&1; } ||
+       compgen -G "$BACKGROUNDS_DIR/*$SCENE_LIVE_GLOB" >/dev/null; then
       scene_pic_from_state
       scene_restore_background
-      scene_write_disabled "off"
     fi
+    [[ $("$JQ" -r '.reason // empty' "$SCENE_FILE" 2>/dev/null) == off ]] || scene_write_disabled "off"
+    # Its folders still go two days after their picture stops being today's.
+    scene_pic_from_state && scene_prune
     return 0
   fi
   relight_available || { scene_write_disabled "imagemagick-missing"; log "bing-wallpaper: the living scene needs ImageMagick (bing-wallpaper install-deps)"; return 0; }
@@ -886,11 +907,12 @@ scene_sync() {
 
   exec 7>"$SCENE_LOCK"
   flock -w 60 7 || { log "bing-wallpaper: another scene render is running"; return 0; }
-  if scene_ensure_story; then scene_pic_from_state || return 0; fi
+  # Every way out lets the lock go: a job this one starts may outlive it.
+  if scene_ensure_story; then scene_pic_from_state || { flock -u 7; return 0; }; fi
 
-  scene_resolve_location || { scene_write_disabled "no-location"; return 0; }
+  scene_resolve_location || { scene_write_disabled "no-location"; flock -u 7; return 0; }
   scene_weather_refresh "$LOC_LAT" "$LOC_LON" || true
-  relight_analyze "$PIC_IMAGE" "$PIC_DIR" || { scene_write_disabled "analysis-failed"; return 0; }
+  relight_analyze "$PIC_IMAGE" "$PIC_DIR" || { scene_write_disabled "analysis-failed"; flock -u 7; return 0; }
 
   scene_frame_for "$at" || { log "bing-wallpaper: could not render this hour's scene"; flock -u 7; return 0; }
   frame=$SCENE_FRAME

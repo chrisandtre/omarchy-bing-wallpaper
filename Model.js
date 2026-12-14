@@ -136,6 +136,7 @@ function statusLine(state) {
   var theme = String(state.theme || "")
   if (theme === "aether-missing") return "Aether is not installed; wallpaper only"
   if (theme === "failed" || theme === "apply-failed") return "Theme generation failed; wallpaper only"
+  if (theme === "pending") return "Theme not applied yet; it goes on at the next refresh"
   if (state.applyTheme === false || state.applyTheme === "false") return "Wallpaper only (re-theming is off)"
   return "Theme and wallpaper up to date"
 }
@@ -480,14 +481,15 @@ function sceneCount(value) {
 }
 
 // The aiDailyLimit setting as bin/bing-wallpaper reads it: 0-48 (leading
-// zeros allowed, "08" is 8), "off" for 0, anything else the default.
+// zeros allowed, "08" is 8), "off" for 0, missing or empty the default, and
+// anything else 0: a value that cannot be read turns the AI off, not on.
 function aiLimit(value) {
+  if (value === undefined || value === null || value === "") return AI_LIMIT_DEFAULT
   if (typeof value === "number")
-    return isFinite(value) && Math.floor(value) === value && value >= 0 && value <= AI_LIMIT_MAX ? value : AI_LIMIT_DEFAULT
+    return isFinite(value) && Math.floor(value) === value && value >= 0 && value <= AI_LIMIT_MAX ? value : 0
   var s = typeof value === "string" ? value : ""
-  if (s.toLowerCase() === "off") return 0
   if (/^[0-9]{1,2}$/.test(s) && Number(s) <= AI_LIMIT_MAX) return Number(s)
-  return AI_LIMIT_DEFAULT
+  return 0
 }
 
 // Cents as dollars: 132 -> "$1.32".

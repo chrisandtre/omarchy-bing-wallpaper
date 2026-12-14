@@ -170,12 +170,15 @@ relight_render() {
       l = 0.2126 * mr + 0.7152 * mg + 0.0722 * mb
       split(mr " " mg " " mb, mm, " ")
       # Only a cast the light could have made is neutralised. Light runs from
-      # amber to blue, with green between red and blue; a mean far off that
-      # line (the magenta of a red flower, the green of a forest) is the
-      # subject colour, and taking it out would turn white frost green.
+      # amber to blue, with green between red and blue (a deep red sunset
+      # included); a mean whose green lies outside them (the magenta of a red
+      # flower below, the green of a forest above) is the subject colour, and
+      # taking it out would turn white frost green.
       mx = mr > mg ? (mr > mb ? mr : mb) : (mg > mb ? mg : mb)
-      off = mx > 0.01 ? (mg - (mr + mb) / 2) / mx : 0; if (off < 0) off = -off
-      k *= off <= 0.15 ? 1 : (off >= 0.3 ? 0 : (0.3 - off) / 0.15)
+      lo = mr < mb ? mr : mb; hi = mr < mb ? mb : mr
+      off = mg < lo ? lo - mg : (mg > hi ? mg - hi : 0)
+      off = mx > 0.01 ? off / mx : 0
+      k *= off <= 0.05 ? 1 : (off >= 0.15 ? 0 : (0.15 - off) / 0.1)
       ko =(base > -9 && c > 0.45) ? 0.5 * (c > 0.95 ? 1 : (c - 0.45) / 0.5) : 0
       ll = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
       # A deeply amber subject (dry grass, a backlit haze) is that colour in

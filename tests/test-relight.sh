@@ -141,6 +141,15 @@ relight_render "$T/sunset.jpg" "$T/sunset" -30 0 clear 0.05 0 day 11 "$T/sunset-
 read -r r g b < <(rgb "$T/sunset-night.jpg")
 t_ok "an orange sunset at midnight is no longer orange ($r $g $b)" awk -v r="$r" -v b="$b" \
   'BEGIN { exit !(r > 0 && b / r > 0.75) }'
+# Nor a deep red one: red to amber is the light's colour too, not the subject's.
+for grad in '#c03018-#601008' '#d04020-#802010'; do
+  magick -size 640x360 gradient:"$grad" "$T/red.jpg"
+  relight_render "$T/red.jpg" "$T/red" -30 0 clear 0.05 0 day 11 "$T/red-night.jpg" 640
+  read -r r g b < <(rgb "$T/red-night.jpg")
+  t_ok "a deep red sunset ($grad) at midnight turns night blue ($r $g $b)" awk -v r="$r" -v b="$b" \
+    'BEGIN { exit !(r > 0 && b > r) }'
+  rm -rf "$T/red"
+done
 # A photograph taken at night cannot be turned into day: it is left alone.
 t_ok "relight_render a night shot at noon" relight_render "$pic" "$dir" 50 1 clear 0.05 0 night 11 "$T/frame-nightshot.jpg" 640
 t_near "... stays as dark as it was" "$(mean "$pic")" "$(mean "$T/frame-nightshot.jpg")" 0.05

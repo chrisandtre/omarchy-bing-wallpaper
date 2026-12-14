@@ -6,9 +6,11 @@
 # (fetch_bounded, log, state_get, SETTINGS, $JQ, $AWK, $STAT, $MV).
 #
 #   Location  the picture's own place (from Bing's metadata), or "here": the
-#             sceneLocation setting -- "auto" (the system time zone's principal
-#             city, from zone1970.tab, no network), "lat,lon", or a place name
-#             geocoded once by Open-Meteo and cached.
+#             sceneLocation setting -- "auto" (the place pinned for Omarchy's
+#             weather; else where the network is, from geo.omarchy.org, if it
+#             keeps this computer's clock; else the time zone's principal city
+#             from zone1970.tab), "timezone" (that city, no network), "lat,lon",
+#             or a place name geocoded once by Open-Meteo and cached.
 #   Weather   Open-Meteo's forecast for those coordinates, rounded to two
 #             decimals (about a kilometre), refreshed at most hourly and kept
 #             for a day and a half so an offline stretch still has the right
@@ -24,7 +26,7 @@ SUN_AWK="$PLUGIN_ROOT/lib/sun.awk"
 
 OPEN_METEO_FORECAST="https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_GEOCODE="https://geocoding-api.open-meteo.com/v1/search"
-# Two days of hourly data for eight variables is about 10 KB; a geocoding
+# Two days of hourly data for nine variables is about 11 KB; a geocoding
 # answer for ten places about 5 KB.
 WEATHER_MAX_BYTES=262144
 GEOCODE_MAX_BYTES=65536
@@ -119,7 +121,9 @@ scene_tz_same_clock() {
 SCENE_PLACE_NAME_JQ='tostring | gsub("[[:cntrl:]]"; " ") | gsub("^ +| +$"; "") | .[0:80]'
 
 # Omarchy's own weather location, when one is pinned: "lat lon name". A pin
-# with only a name is looked up like sceneLocation's names.
+# with only a name is looked up like sceneLocation's names, and under the same
+# rule: a name that is really coordinates is read here when it can be, and is
+# never sent to the geocoder (it would give the place away at full precision).
 scene_omarchy_location() {
   local f="$OMARCHY_WEATHER_FILE" size out lat lon name
   [[ -f $f ]] || return 1
@@ -132,7 +136,13 @@ scene_omarchy_location() {
     printf '%s %s %s\n' "$lat" "$lon" "${name:-$lat, $lon}"
     return 0
   fi
-  [[ -n $name ]] && scene_geocode "$name"
+  [[ -n $name ]] || return 1
+  if lat=$(scene_parse_coords "$name"); then
+    printf '%s %s %s, %s\n' "${lat% *}" "${lat#* }" "${lat% *}" "${lat#* }"
+    return 0
+  fi
+  scene_coords_like "$name" && return 1
+  scene_geocode "$name"
 }
 
 # The place this network's address is in, from the lookup Omarchy's weather

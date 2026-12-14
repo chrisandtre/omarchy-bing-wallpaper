@@ -43,7 +43,7 @@ else bad "omarchy plugin validate: $out"; fi
 
 # --------------------------------------------------- the Omarchy API we use
 section "2. Omarchy pieces the QML uses"
-QML=("$ROOT"/*.qml "$ROOT"/scene/*.qml)
+QML=("$ROOT"/*.qml "$ROOT"/scene/*.qml "$ROOT"/lock/*.qml)
 # The qs.Ui components this plugin builds on. Kept by hand so a removal is a
 # failure; the check below catches one used but missing from this list.
 UI_TYPES=(BarWidget Button Dropdown KeyboardPanel Panel PanelKeyCatcher PanelSectionHeader
@@ -101,7 +101,7 @@ for frag in "$ROOT"/scene/shaders/*.frag; do
   fresh=$(mktemp)
   if ! "$qsb" --qt6 -o "$fresh" "$frag" >/dev/null 2>&1; then bad "$name does not compile"
   elif cmp -s "$fresh" "$frag.qsb"; then ok "$name.qsb is built from $name"
-  else bad "$name.qsb is stale: qsb --qt6 -o $name.qsb $name"; fi
+  else bad "$name.qsb is stale: $qsb --qt6 -o $name.qsb $name"; fi
   rm -f "$fresh"
 done
 

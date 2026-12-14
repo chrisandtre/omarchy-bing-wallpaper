@@ -32,7 +32,7 @@ SCRIPT="$ROOT/bin/bing-wallpaper"
 }
 export XDG_RUNTIME_DIR="$T/run"
 mkdir -p "$XDG_RUNTIME_DIR" "$BACKGROUNDS_DIR" "$STATE_DIR" "$STATE_HOME/omarchy/current"
-for fn in setting_entry setting_input load_settings valid_setting_value read_state state_get write_state notify; do
+for fn in setting_entries_jq setting_entry setting_input load_settings valid_setting_value read_state state_get write_state notify; do
   body=$(sed -n "/^$fn() {/,/^}/p" "$SCRIPT")
   [[ -n $body ]] || { echo "Bail out! $fn not found in $SCRIPT"; exit 1; }
   eval "$body"
@@ -342,6 +342,13 @@ relights() { if [[ -f $RELIGHT_LOG ]]; then wc -l <"$RELIGHT_LOG" | tr -d ' '; e
 images() { scene_ai_usage | "$JQ" -r '.images // 0'; }
 scene_sync --at "$NOW"
 t_eq "with an image key and frames to paint, the AI pass is wanted" "true|gemini" "$(scene '[.wantsAhead, .ai.provider] | map(tostring) | join("|")')"
+# Bing's next picture overdue (late, or Bing could not be asked): it may land
+# any minute, so the outgoing picture gets this hour at most, not a day.
+n=$(scene_plan "$NOW" | wc -l | tr -d ' ')
+write_state nextImage=$(( NOW - 600 ))
+t_eq "with the next picture overdue, only this hour is planned" "1" "$(scene_plan "$NOW" | wc -l | tr -d ' ')"
+t_ok "... where the rest of the day was planned before" test "$n" -gt 1
+write_state nextImage=1797000000
 STUB_ANSWERED=0 scene_ahead >/dev/null 2>&1
 t_eq "a keyframe request that got no answer was sent once" 1 "$(relights)"
 t_eq "... after taking its share of today's paintings" 1 "$(head -1 "$T/images-at-call")"
@@ -593,6 +600,14 @@ cp "$T/weather.before-heat" "$SCENE_CACHE/weather.json"
 printf '%s' "39.65,-104.99" >"$SCENE_CACHE/weather.key"
 setting sceneLocation "Englewood, CO"
 
+# ------------------------------------------- a shell.json it cannot read
+# No settings to act on: the scene stays exactly as it is.
+sets_before=$(bg_sets) json_before=$(cksum <"$SCENE_FILE")
+(setting scene false; load_settings; SETTINGS_UNREADABLE=1; scene_sync --at "$(( NOW + 7200 ))")
+t_eq "with a shell.json it cannot read, scene_sync changes nothing" "$sets_before|$json_before" \
+  "$(bg_sets)|$(cksum <"$SCENE_FILE")"
+setting scene true
+
 # ------------------------------------------------------- turning it off
 
 ln -sfn "$live3" "$CURRENT"
@@ -610,6 +625,48 @@ for tool in date mkdir mktemp; do ln -s "$(command -v "$tool")" "$T/nomagick/$to
 # shellcheck disable=SC2123  # a PATH without ImageMagick is the point
 (PATH="$T/nomagick"; scene_sync --at "$NOW")
 t_eq "without ImageMagick the scene says why" "false|imagemagick-missing" "$(scene '[.enabled, .reason] | map(tostring) | join("|")')"
+# A frame still up while scene.json says something else (ImageMagick went
+# missing after it was put up): switching the scene off puts the picture back.
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_match "a frame is up again" "-live-[0-9]{2}-[0-9]{5}\.jpg\$" "$(readlink -f "$CURRENT")"
+# shellcheck disable=SC2123  # a PATH without ImageMagick is the point
+(PATH="$T/nomagick"; scene_sync --at "$NOW")
+t_eq "... and stays up while ImageMagick is missing" "imagemagick-missing" \
+  "$(scene .reason)$(readlink -f "$CURRENT" | grep -qE -- '-live-[0-9]{2}-[0-9]{5}\.jpg$' || echo ' (no frame)')"
+setting scene false
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "the scene switched off after another reason still puts the picture back" "$pic|off|" \
+  "$(readlink -f "$CURRENT")|$(scene .reason)|$(cd "$BACKGROUNDS_DIR" && ls -- *-live-*.jpg 2>/dev/null)"
+# Another picture's folder still goes two days after, with the scene off.
+mkdir -p "$SCENE_DIR/20261201-en-US-Old"
+touch -d '-3 days' "$SCENE_DIR/20261201-en-US-Old"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_not "... and old folders are still pruned while it is off" test -d "$SCENE_DIR/20261201-en-US-Old"
+# Scratch: a painting the AI pass is holding for the critic stays; one a
+# killed pass left behind a while ago goes.
+: >"$PIC_DIR/key-day-clear.jpg.new.jpg"
+: >"$PIC_DIR/key-dusk-rain.jpg.new.jpg"
+touch -d '-20 minutes' "$PIC_DIR/key-dusk-rain.jpg.new.jpg"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "a painting held for the critic stays, a stale one goes" "kept|gone" \
+  "$([[ -e $PIC_DIR/key-day-clear.jpg.new.jpg ]] && echo kept || echo gone)|$([[ -e $PIC_DIR/key-dusk-rain.jpg.new.jpg ]] && echo kept || echo gone)"
+rm -f -- "$PIC_DIR"/key-*.new.jpg
+# The original gone (deleted from the backgrounds by hand) while a frame is
+# up: switching the scene off leaves that frame on screen, not a wallpaper of
+# nothing, until the picture is back.
+setting scene true
+scene_sync --at "$NOW" >/dev/null 2>&1
+frame=$(readlink -f "$CURRENT")
+mv "$pic" "$T/pic.away"
+setting scene false
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "with the original gone, switching the scene off keeps the frame on screen" "ok|$frame" \
+  "$(readlink -e "$CURRENT" >/dev/null && echo ok)|$(readlink -f "$CURRENT")"
+mv "$T/pic.away" "$pic"
+scene_sync --at "$NOW" >/dev/null 2>&1
+t_eq "... and once it is back, it goes up and the frame goes" "$pic|" \
+  "$(readlink -f "$CURRENT")|$(cd "$BACKGROUNDS_DIR" && ls -- *-live-*.jpg 2>/dev/null)"
+setting scene true
 
 # ------------------------------------------------ Bing's homepage model
 
@@ -700,5 +757,178 @@ t_eq "scene_day_sheet fetches the picture's own story first" "Breath of the wild
 
 t_ok "scene_day_sheet renders today as a contact sheet" scene_day_sheet "$T/today.jpg" ""
 t_match "... a JPEG" '^[0-9]+ [0-9]+ JPEG$' "$(magick "$T/today.jpg" -format '%w %h %m' info: 2>/dev/null)"
+
+# ------------------------------------------------- a fetch with the scene on
+# A new picture with the theme on: this hour's frame of it goes up first and
+# the theme follows, so the wallpaper never points at the last picture's frame
+# after that file is gone (the living layer hides itself on a dangling link).
+for fn in cmd_fetch apply_theme_and_background; do
+  body=$(sed -n "/^$fn() {/,/^}/p" "$SCRIPT")
+  [[ -n $body ]] || { echo "Bail out! $fn not found in $SCRIPT"; exit 1; }
+  eval "$body"
+done
+# shellcheck disable=SC2034  # read by cmd_fetch
+THEME_NAME=bing LOCK_FILE="$T/fetch.lock"
+pic4="$BACKGROUNDS_DIR/2026-12-11-NextPicture-en-US.jpg"
+magick "$pic" -flop "$pic4"
+need() { :; }
+effective_mode() { echo dark; }
+screensaver_signature() { :; }
+effective_screensaver_style() { :; }
+sync_screensaver() { :; }
+sync_lock_screen() { :; }
+check_update() { :; }
+fetch_metadata() { echo '[{"startdate":"20261211"},{"startdate":"20261210"}]'; }
+# Today's is the next picture; yesterday's, the test picture.
+# shellcheck disable=SC2034  # read by cmd_fetch
+parse_image_meta() {
+  if [[ $1 == *20261210* ]]; then
+    META_FULLSTART=202612100800 META_URLBASE="/th?id=OHR.TestPicture_EN-US0" META_TITLE="Test picture"
+    META_COPYRIGHT="Somewhere (© Someone)" META_LINK="" META_ID=20261210-en-US-TestPicture
+    META_DATE=2026-12-10 META_IMAGE="$pic"
+    return 0
+  fi
+  META_FULLSTART=202612110800 META_URLBASE="/th?id=OHR.NextPicture_EN-US0" META_TITLE="Next picture"
+  META_COPYRIGHT="Somewhere (© Someone)" META_LINK="" META_ID=20261211-en-US-NextPicture
+  META_DATE=2026-12-11 META_IMAGE="$pic4"
+}
+next_image_epoch() { echo $(( NOW + 86400 )); }
+next_mode_flip() { :; }
+build_theme() { return 0; }
+sync_archive() { :; }
+prune_backgrounds() { :; }
+# What the living layer checks: does the wallpaper link lead to a file?
+omarchy-theme-set() {
+  if readlink -e "$CURRENT" >/dev/null; then echo "ok $(readlink -f "$CURRENT")"; else echo dangling; fi >>"$T/theme-set"
+}
+setting scene true
+setting applyTheme true
+load_settings
+write_state image="$pic" imageId=20261210-en-US-TestPicture sceneImage=""
+scene_sync --at "$NOW" >/dev/null 2>&1
+old_live=$(readlink -f "$CURRENT")
+t_match "before the fetch, the last picture's frame is up" "TestPicture-en-US-live-" "$old_live"
+rm -f "$T/theme-set"
+(cmd_fetch --force) >/dev/null 2>&1
+t_match "a new picture's theme goes on once its own frame is up" \
+  "^ok $BACKGROUNDS_DIR/2026-12-11-NextPicture-en-US-live-[0-9]{2}-[0-9]{5}\.jpg\$" "$(cat "$T/theme-set" 2>/dev/null)"
+t_not "... and the last picture's frame is gone from the theme's backgrounds" test -e "$old_live"
+t_eq "... and the state says the theme was applied" applied "$(state_get theme)"
+# A refresh cut off between the new picture's state and its frame leaves the
+# theme owed, and maybe the last picture's original still on the desktop: the
+# next tick redoes the refresh in full, so the picture goes up with its theme.
+archive_get() {
+  case "$1" in
+    status) echo ready ;; market) echo "${SETTINGS[market]}" ;; mode) echo dark ;;
+    extractMode) echo "${SETTINGS[extractMode]}" ;; wanted) echo 3 ;;
+  esac
+}
+archive_count() { echo 3; }
+write_state theme=pending
+ln -sfn "$pic" "$CURRENT"
+rm -f "$T/theme-set"
+(cmd_fetch) >/dev/null 2>&1
+t_match "a theme left owed by a cut-off refresh goes on at the next tick, over the new picture's frame" \
+  "^ok $BACKGROUNDS_DIR/2026-12-11-NextPicture-en-US-live-[0-9]{2}-[0-9]{5}\.jpg\$" "$(cat "$T/theme-set" 2>/dev/null)"
+t_eq "... which stays up, and the state says applied" "NextPicture|applied" \
+  "$(readlink -f "$CURRENT" | grep -o NextPicture)|$(state_get theme)"
+# With nothing new from Bing, the theme's last status stands: aether missing
+# is not turned into "skipped" (which the panel shows as up to date).
+write_state theme=aether-missing nextCheck=$(( NOW - 1 ))
+rm -f "$T/theme-set"
+(cmd_fetch) >/dev/null 2>&1
+t_eq "with nothing new from Bing, the theme's last status stands" "aether-missing|0" \
+  "$(state_get theme)|$(cat "$T/theme-set" 2>/dev/null | wc -l | tr -d ' ')"
+# A refresh cut off partway leaves "fetching" behind; the next tick goes the
+# full way and puts the status right.
+write_state status=fetching theme=applied nextCheck=$(( NOW + 3600 ))
+(cmd_fetch) >/dev/null 2>&1
+t_eq "a status left at fetching by a cut-off refresh is put right at the next tick, on the same picture" \
+  "ok|20261211-en-US-NextPicture" "$(state_get status)|$(state_get imageId)"
+# A picture picked in the panel (yesterday's), cut off with its theme owed,
+# and the next tick offline (the network not up yet): the scene still puts
+# the picked picture's frame up, and the theme stays owed...
+write_state image="$pic" imageId=20261210-en-US-TestPicture date=2026-12-10 day=1 theme=pending \
+  nextCheck=$(( NOW + 3600 )) nextImage=$(( NOW + 3600 ))
+(fetch_metadata() { return 1; }; cmd_fetch) >/dev/null 2>&1
+t_match "offline with the theme owed, the scene still puts the picked picture's frame up" \
+  "TestPicture-en-US-live-[0-9]{2}-[0-9]{5}\.jpg\$" "$(readlink -f "$CURRENT")"
+t_eq "... and the theme stays owed" "pending|error" "$(state_get theme)|$(state_get status)"
+# ... and the tick after, back online, redoes that picture, not today's.
+rm -f "$T/theme-set"
+(NOW=$(( NOW + 900 )); cmd_fetch) >/dev/null 2>&1
+t_match "back online, a cut-off pick is redone with the picked picture" \
+  "^ok $BACKGROUNDS_DIR/2026-12-10-TestPicture-en-US-live-[0-9]{2}-[0-9]{5}\.jpg\$" "$(cat "$T/theme-set" 2>/dev/null)"
+t_eq "... which the state keeps" "20261210-en-US-TestPicture|1|applied|ok" \
+  "$(state_get imageId)|$(state_get day)|$(state_get theme)|$(state_get status)"
+# A pick cut off before it wrote anything (status left at fetching) keeps the
+# picture on screen and puts it up again.
+write_state status=fetching
+rm -f "$T/theme-set"
+(cmd_fetch) >/dev/null 2>&1
+t_eq "a pick cut off before it wrote anything keeps the last pick, put up again" \
+  "20261210-en-US-TestPicture|ok|1" "$(state_get imageId)|$(state_get status)|$(wc -l <"$T/theme-set" | tr -d ' ')"
+# Past the picked picture's changeover, an owed refresh goes to today's.
+write_state theme=pending nextImage=$(( NOW - 60 )) nextCheck=$(( NOW + 240 ))
+(cmd_fetch) >/dev/null 2>&1
+t_eq "past the picked picture's changeover, an owed refresh goes to today's picture" \
+  "20261211-en-US-NextPicture|0|applied" "$(state_get imageId)|$(state_get day)|$(state_get theme)"
+write_state theme=applied status=ok
+unset -f archive_get archive_count
+# Without ImageMagick, a theme that will not apply still leaves the new
+# picture on the desktop.
+omarchy-theme-set() { return 1; }
+ln -sfn "$pic" "$CURRENT"
+(relight_available() { return 1; }; cmd_fetch --force) >/dev/null 2>&1
+t_eq "a theme that fails without ImageMagick still sets the new picture" "$pic4|apply-failed" \
+  "$(readlink -f "$CURRENT")|$(state_get theme)"
+unset -f omarchy-theme-set need effective_mode screensaver_signature effective_screensaver_style sync_screensaver \
+  sync_lock_screen check_update fetch_metadata parse_image_meta next_image_epoch next_mode_flip build_theme \
+  sync_archive prune_backgrounds
+rm -f -- "$pic4" "$BACKGROUNDS_DIR"/2026-12-11-NextPicture-en-US-live-*.jpg
+write_state image="$pic" imageId=20261210-en-US-TestPicture sceneImage="" theme=""
+
+# ------------------------------------------------ pruning the backgrounds
+# Pictures go by the date in their name, with a day's grace for a market whose
+# day is behind this computer's (en-US seen from Europe in the morning: the
+# oldest picture the panel offers is eight of this computer's days old). The
+# picture in use, its frames and whatever the wallpaper shows stay.
+body=$(sed -n "/^prune_backgrounds() {/,/^}/p" "$SCRIPT")
+[[ -n $body ]] || { echo "Bail out! prune_backgrounds not found in $SCRIPT"; exit 1; }
+eval "$body"
+mkdir -p "$T/prune"
+kept=$(
+  BACKGROUNDS_DIR="$T/prune"; SETTINGS[retentionDays]=7
+  d() { date -d "-$1 days" +%Y-%m-%d; }
+  for n in 0 7 9 30 31; do : >"$BACKGROUNDS_DIR/$(d "$n")-Pic$n-en-US.jpg"; done
+  : >"$BACKGROUNDS_DIR/$(d 30)-Pic30-en-US-live-03-12345.jpg"
+  : >"$BACKGROUNDS_DIR/$(d 9)-Pic9-en-US-live-03-12345.jpg"
+  write_state image="$BACKGROUNDS_DIR/$(d 30)-Pic30-en-US.jpg"
+  ln -sfn "$BACKGROUNDS_DIR/$(d 31)-Pic31-en-US.jpg" "$CURRENT"
+  prune_backgrounds
+  cd "$BACKGROUNDS_DIR" && printf '%s\n' * | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//' | LC_ALL=C sort | paste -sd' ' -
+)
+t_eq "prune keeps the week with a day's grace, the picture in use with its frame, and the wallpaper" \
+  "Pic0-en-US.jpg Pic30-en-US-live-03-12345.jpg Pic30-en-US.jpg Pic31-en-US.jpg Pic7-en-US.jpg" "$kept"
+# However long the retention, the folder keeps room for one more picture under
+# its cap: the oldest go first, never the picture in use.
+eval "$(sed -n "/^backgrounds_bytes() {/,/^}/p" "$SCRIPT")"
+mkdir -p "$T/prune-cap"
+kept=$(
+  BACKGROUNDS_DIR="$T/prune-cap"; SETTINGS[retentionDays]=365
+  d() { date -d "-$1 days" +%Y-%m-%d; }
+  for n in 1 2 3 4; do head -c 4000 /dev/zero >"$BACKGROUNDS_DIR/$(d "$n")-Pic$n-en-US.jpg"; done
+  write_state image="$BACKGROUNDS_DIR/$(d 4)-Pic4-en-US.jpg"
+  ln -sfn "$BACKGROUNDS_DIR/$(d 4)-Pic4-en-US.jpg" "$CURRENT"
+  # Room for exactly two pictures fewer.
+  # shellcheck disable=SC2034  # read by prune_backgrounds
+  BING_IMAGE_MAX_BYTES=4000 BING_STORE_MAX_BYTES=$(( $(backgrounds_bytes) - 2000 ))
+  prune_backgrounds
+  cd "$BACKGROUNDS_DIR" && printf '%s\n' * | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//' | LC_ALL=C sort | paste -sd' ' -
+)
+t_eq "prune makes room under the folder's cap, oldest first, keeping the picture in use" \
+  "Pic1-en-US.jpg Pic4-en-US.jpg" "$kept"
+write_state image="$pic"
+ln -sfn "$pic" "$CURRENT"
 
 t_done
