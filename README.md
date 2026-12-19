@@ -58,6 +58,22 @@ omarchy plugin update io.github.chrisandtre.bing-wallpaper
 omarchy restart shell
 ```
 
+### Removing
+
+Before disabling or removing the plugin from `Omarchy Menu > Setup > Plugins` (or `omarchy plugin remove io.github.chrisandtre.bing-wallpaper`), restore your previous screensaver art and lock screen design:
+
+```bash
+~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper/bin/bing-wallpaper set scene false
+~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper/bin/bing-wallpaper set screensaver false
+~/.config/omarchy/plugins/io.github.chrisandtre.bing-wallpaper/bin/bing-wallpaper set lockScreen false
+omarchy plugin remove io.github.chrisandtre.bing-wallpaper
+```
+
+### Dependencies
+
+- **Required:** `curl`, `jq`, `file` (pre-installed on Omarchy 4.x)
+- **Optional:** [Aether](https://github.com/omacom/aether) (daily theme generation), `imagemagick` (ASCII screensaver art and optional AI repainting — install via `bing-wallpaper install-deps`), [Lock Screen Explorer](https://github.com/SirJul1337/omarchy-lock-explorer) (sharp lock screen design)
+
 ## Using it
 
 | Action | How |
