@@ -1,20 +1,14 @@
 import QtQuick
 
-// The colour of the picture's light, so the weather can take it on: fog at a
-// golden sunrise should glow gold, not hang there grey. Reads a small copy
-// of the frame (the hour's thumbnail) once, into a 48 x 27 canvas, and
-// averages the band around the horizon, where fog lies.
-//
-// Plain QtQuick (Canvas), run once per frame on a few hundred pixels.
+// Reads a photograph once into a 48 x 27 canvas to measure its overall
+// brightness and warmth, so the weather shader adapts to night photos,
+// twilight scenes and bright snowfields without crushing or over-warming them.
 Item {
   id: root
 
-  // Absolute path (or file: URL) of the picture, ideally a thumbnail.
   property string source: ""
-  property real horizon: 0.4
-
-  // Mean colour of the band from just above the horizon to well below it.
-  property color horizonColor: "#808080"
+  property real luminance: 0.45
+  property real warmth: 0.0
   property bool ready: false
 
   readonly property string url: {
@@ -29,7 +23,6 @@ Item {
   property string loadedUrl: ""
 
   onUrlChanged: reload()
-  onHorizonChanged: canvas.requestPaint()
   Component.onCompleted: reload()
 
   function reload() {
@@ -44,7 +37,6 @@ Item {
     id: canvas
     width: 48
     height: 27
-    // Never shown; only read.
     opacity: 0
 
     onImageLoaded: requestPaint()
@@ -55,19 +47,16 @@ Item {
       if (root.loadedUrl === "" || !isImageLoaded(root.loadedUrl)) return
       ctx.drawImage(root.loadedUrl, 0, 0, width, height)
       var d = ctx.getImageData(0, 0, width, height).data
-      var h = Math.max(0.05, Math.min(0.95, Number(root.horizon) || 0.4))
-      var top = Math.max(0, Math.floor((h - 0.06) * height))
-      var bottom = Math.min(height, Math.ceil((h + 0.3) * height))
-      var r = 0, g = 0, b = 0, n = 0
-      for (var y = top; y < bottom; y++) {
-        for (var x = 0; x < width; x++) {
-          var o = (y * width + x) * 4
-          r += d[o]; g += d[o + 1]; b += d[o + 2]
-          n++
-        }
+      var n = width * height
+      var r = 0, g = 0, b = 0
+      for (var i = 0; i < n; i++) {
+        var o = i * 4
+        r += d[o]; g += d[o + 1]; b += d[o + 2]
       }
       if (n === 0) return
-      root.horizonColor = Qt.rgba(r / n / 255, g / n / 255, b / n / 255, 1)
+      var mr = r / n / 255, mg = g / n / 255, mb = b / n / 255
+      root.luminance = 0.2126 * mr + 0.7152 * mg + 0.0722 * mb
+      root.warmth = mr - mb
       root.ready = true
     }
   }

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "io.github.chrisandtre.bing-wallpaper",
   "name": "Bing Wallpaper, Theme, Screensaver & Lock Screen",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "author": "Chris Kitson",
-  "description": "The Bing image of the day across your whole desktop, new every morning: your wallpaper, relit every hour for the sun and the weather where you are (a living scene, local or with optional AI keyframes), a matching theme built from its colors with Aether, your screensaver drawn as ASCII art, and your lock screen (with Lock Screen Explorer). Each part can be switched off.",
+  "description": "The Bing image of the day across your whole desktop, new every morning: your wallpaper with live GPU weather and atmosphere matching what's outside, a matching theme built from its colors with Aether, your screensaver drawn as ASCII art, and your lock screen (with Lock Screen Explorer).",
   "kinds": [
     "service",
     "bar-widget"
@@ -15,7 +15,7 @@
   },
   "barWidget": {
     "displayName": "Bing Wallpaper, Theme, Screensaver & Lock Screen",
-    "description": "Today's Bing image title, with a detail panel for the wallpaper, theme, screensaver and lock screen",
+    "description": "Today's Bing image title, with a detail panel for the wallpaper, weather atmosphere, theme, screensaver and lock screen",
     "category": "Info",
     "allowMultiple": false,
     "defaultSection": "center"

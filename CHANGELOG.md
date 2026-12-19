@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-18
+
+A ground-up rebuild of the weather & atmosphere experience: crisp, real-time GPU
+weather over untouched Bing photographs, a ruthlessly simplified panel, and over
+5,500 lines of complexity removed.
+
+### Changed
+
+- **Unified GPU weather & atmosphere shader (`scene/shaders/weather.frag`).**
+  Replaced the local ImageMagick sky-replacement engine (`lib/relight.sh`,
+  `lib/analyze.awk`, `lib/light.awk`) and particle overlays with a single Qt6
+  GLSL shader that samples the sharp original Bing photograph directly:
+  - Highlight-preserving mood grading keeps glowing lights, windows, and water
+    reflections warm and radiant at night and in rain — no flat grey sky walls,
+    no blurry spire halos, and no muddy contrast flattening.
+  - Multi-depth procedural rain streaks catch nearby light sources and wind
+    slant, paired with distant rain curtains, soft FBM drifting fog, multi-depth
+    bokeh snow, organic cloud sheet-lightning, clear-night stars in smooth dark
+    sky, and heat haze gusts.
+  - Zero animation overhead when the sky is calm; pauses only under fullscreen
+    windows instead of freezing whenever any tiled or floating window is open.
+- **Untouched wallpapers.** Stopped writing `*-live-HH-NNNNN.jpg` frames into
+  `~/.config/omarchy/themes/bing/backgrounds/`; legacy live files are cleaned up
+  automatically and `current/background` points straight at the sharp original
+  Bing photograph.
+- **No desktop watermark.** Removed `scene/Caption.qml` so weather text stays in
+  the bar panel instead of stamping over your wallpaper.
+- **Clean, focused panel (`Panel.qml`).** Cut the wall of 22 settings, the
+  24-thumbnail filmstrip, and the AI cost calculator. Optional AI repainting
+  stays completely invisible in the panel unless you store a Gemini or OpenAI
+  API key.
+- **Lean optional AI (`lib/ai.sh`).** Removed the Claude scene-bible, critic,
+  and billing-estimator machinery; kept simple, secure optional Gemini/OpenAI
+  keyframe repainting (`bing-wallpaper ai-key gemini|openai`) capped at 4/day by
+  default.
+
+### Added
+
+- **`bing-wallpaper preview <mode|off>`** (and IPC `preview`) to test `rain`,
+  `storm`, `snow`, `fog`, `overcast`, `clear`, `sunset`, or `night` live on your
+  desktop wallpaper at any time.
+
 ## [0.8.0] - 2026-12-14
 
 The living scene is on after the upgrade: today's picture follows your day and

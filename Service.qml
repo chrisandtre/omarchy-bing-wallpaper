@@ -241,33 +241,16 @@ Item {
     onTriggered: root.fetch(false)
   }
 
-  // The living scene changes on the hour. A minute timer that remembers the
-  // last hour it saw catches the turn within a minute, and also the
-  // hours a suspend skipped (the first tick after resume sees a new hour).
-  property string lastHour: ""
-
-  // The script's frames turn on UTC epoch hours, which in some time zones
-  // (India, Nepal, Newfoundland) fall at :30 or :45 local, and which a
-  // daylight-saving change never repeats.
-  function hourKey() {
-    return String(Math.floor(Date.now() / 3600000))
-  }
-
-  Component.onCompleted: root.lastHour = root.hourKey()
-
+  // Weather and solar elevation update every 10 minutes (cheap: <50ms, no
+  // image writes; the GPU shader smoothly eases any weather or light change).
   Timer {
-    interval: 60 * 1000
+    interval: 10 * 60 * 1000
     running: true
     repeat: true
-    onTriggered: {
-      var key = root.hourKey()
-      if (key === root.lastHour) return
-      root.lastHour = key
-      root.fetch(false)
-    }
+    onTriggered: root.run(["scene"])
   }
 
-  // omarchy-shell io.github.chrisandtre.bing-wallpaper fetch | refresh | open | apply <when> | scene | ahead
+  // omarchy-shell io.github.chrisandtre.bing-wallpaper fetch | refresh | open | apply <when> | scene | ahead | preview <mode>
   IpcHandler {
     target: "io.github.chrisandtre.bing-wallpaper"
 
@@ -275,9 +258,8 @@ Item {
     function refresh(): void { root.fetch(true) }
     function open(): void { root.openStory("") }
     function apply(when: string): void { root.apply(when) }
-    // Put this hour's living-scene frame on screen now.
     function scene(): void { root.run(["scene"]) }
-    // Start the scene's AI pass now (no-op while one runs).
     function ahead(): void { root.startAhead() }
+    function preview(mode: string): void { root.run(["preview", mode]) }
   }
 }

@@ -123,6 +123,49 @@ t_skip() {
   printf 'ok %d - %s # SKIP %s\n' "$T_N" "$1" "$2"
 }
 
+# Set up an isolated plugin environment inside $1 for tests that source lib/*.sh.
+# shellcheck disable=SC2034
+t_setup_env() {
+  local dir="$1"
+  FIXTURES="$ROOT/tests/fixtures"
+  PLUGIN_ROOT="$ROOT"
+  HOME="$dir/home"
+  CONFIG_HOME="$dir/config"
+  STATE_HOME="$dir/state"
+  XDG_RUNTIME_DIR="$dir/run"
+  STATE_DIR="$STATE_HOME/bing-wallpaper"
+  STATE_FILE="$STATE_DIR/state.json"
+  BACKGROUNDS_DIR="$CONFIG_HOME/omarchy/themes/bing/backgrounds"
+  BING_HOST="https://www.bing.com"
+  mkdir -p "$HOME" "$CONFIG_HOME" "$STATE_HOME" "$XDG_RUNTIME_DIR" "$STATE_DIR" "$BACKGROUNDS_DIR"
+  CURL=$(command -v curl)
+  JQ=$(command -v jq)
+  HEAD=$(command -v head)
+  STAT=$(command -v stat)
+  MV=$(command -v mv)
+  AWK=$(command -v awk)
+  declare -gA SETTINGS=()
+  log() { printf '%s\n' "$*" >&2; }
+  now_epoch() { date +%s; }
+  read_state() { [[ -f $STATE_FILE ]] && "$JQ" -c . "$STATE_FILE" 2>/dev/null || echo '{}'; }
+  state_get() { read_state | "$JQ" -r --arg k "$1" '.[$k] | if . == null then empty else tostring end'; }
+  write_state() {
+    local args=() pair key value filter='.' tmp
+    mkdir -p "$STATE_DIR"
+    for pair in "$@"; do
+      key="${pair%%=*}"; value="${pair#*=}"
+      if [[ $value =~ ^(-?[0-9]+|true|false|null)$ ]]; then args+=(--argjson "$key" "$value")
+      else args+=(--arg "$key" "$value"); fi
+      filter+=" | .[\"$key\"] = \$$key"
+    done
+    tmp=$(mktemp "$STATE_DIR/state.XXXXXX")
+    read_state | "$JQ" "${args[@]}" "$filter" >"$tmp" && "$MV" "$tmp" "$STATE_FILE"
+  }
+  fetch_bounded() {
+    "$CURL" -fsSL --max-time "${4:-20}" "$1" >"$2" 2>/dev/null && [[ -s $2 ]]
+  }
+}
+
 # Summary line for tests/run.sh, and the exit status.
 t_done() {
   printf '# %s: %d passed, %d failed, %d skipped, %d known bugs' "$T_NAME" "$T_PASS" "$T_FAIL" "$T_SKIP" "$T_XFAIL"
