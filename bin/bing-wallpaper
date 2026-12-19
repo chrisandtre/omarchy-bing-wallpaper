@@ -1452,7 +1452,7 @@ check_update() {
 # ------------------------------------------------------------------- fetch
 
 cmd_fetch() {
-  local force=0 day=0 want_date="" bg_image="" theme_after_scene=0 old
+  local force=0 day=0 want_date=""
   while (( $# > 0 )); do
     case "$1" in
       --force | -f) force=1 ;;
