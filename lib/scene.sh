@@ -281,6 +281,7 @@ scene_prune() {
 
 # ------------------------------------------------------------------- sync
 
+# shellcheck disable=SC2120  # options come from bin/bing-wallpaper
 scene_sync() {
   local at preview="" frame engine provider key want_ahead=false
   at=$(now_epoch)
